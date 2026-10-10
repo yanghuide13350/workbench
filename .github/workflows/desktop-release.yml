@@ -1,0 +1,50 @@
+name: Publish verified desktop release
+on:
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: 已通过 Mac 和 Windows 检查的 Desktop packages 构建编号
+        required: true
+        type: string
+      release_tag:
+        description: Release tag such as v1.0.0
+        required: true
+        default: v1.0.0
+        type: string
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD_RUN: ${{ inputs.build_run }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download verified packages and publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_RUN" =~ ^[0-9]+$ ]]
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(gh run view "$BUILD_RUN" --json conclusion --jq .conclusion)" = success
+          test "$(gh run view "$BUILD_RUN" --json name --jq .name)" = 'Desktop packages'
+          BUILD_SHA=$(gh run view "$BUILD_RUN" --json headSha --jq .headSha)
+          gh run download "$BUILD_RUN" --pattern 'GitWorkbench-*' --dir release-assets
+          mkdir release-files
+          cp release-assets/GitWorkbench-macOS/*.dmg release-files/
+          cp release-assets/GitWorkbench-Windows/*Setup.exe release-files/
+          cp release-assets/GitWorkbench-Windows/*.zip release-files/
+          (cd release-files && sha256sum ./* > SHA256SUMS.txt)
+          cp packaging/release-notes.md release-notes.md
+          printf '\n构建来源：[提交 %s](https://github.com/%s/commit/%s)，[通过的构建](https://github.com/%s/actions/runs/%s)。\n' "$BUILD_SHA" "$GH_REPO" "$BUILD_SHA" "$GH_REPO" "$BUILD_RUN" >> release-notes.md
+          if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release-files/* --clobber
+            gh release edit "$RELEASE_TAG" --title "工作台 ${RELEASE_TAG}" --notes-file release-notes.md
+          else
+            gh release create "$RELEASE_TAG" --target "$BUILD_SHA" --title "工作台 ${RELEASE_TAG}" --notes-file release-notes.md release-files/*
+          fi

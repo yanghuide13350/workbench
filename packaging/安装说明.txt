@@ -1,0 +1,14 @@
+本地 Git 工作台 1.1.1
+
+Mac：将 GitWorkbench.app 拖到 Applications（应用程序），双击打开。
+Windows：解压完整文件夹后双击 GitWorkbench.exe；或运行 Setup.exe 安装。
+桌面版已包含 Python 和界面，无需手动启动终端。
+
+需要本机安装 Git。Windows 还需要 Microsoft Edge WebView2 Runtime（系统未提供时，请安装微软官方 Evergreen Runtime）。
+首次打开，点击姓名填写 Git 作者名称，再到“项目设置”添加本机 Git 仓库。
+每台电脑独立保存数据，不会自动同步或 fetch。
+Mac 数据：~/Library/Application Support/GitWorkbench/workbench.sqlite3
+Windows 数据：%LOCALAPPDATA%\GitWorkbench\workbench.sqlite3
+退出工作台后复制数据库可备份；卸载软件不会删除这些个人记录。
+AI 功能需要在“项目设置”中填写使用者自己的接口配置；未配置时仍可生成和复制本地草稿。
+此版本没有 Apple Developer / Windows 发布者证书签名。系统可能提示未知开发者。

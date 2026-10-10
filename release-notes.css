@@ -1,0 +1,7 @@
+.release-note-head-actions {display:flex;align-items:center;gap:10px;}
+#release-note-dialog {width:min(580px,calc(100vw - 40px));}
+#release-note-dialog label {display:block;margin-top:16px;font-size:13px;color:#606b63;}
+#release-note-dialog input,#release-note-dialog textarea {display:block;width:100%;box-sizing:border-box;margin-top:7px;}
+#release-note-dialog textarea {resize:vertical;min-height:180px;line-height:1.7;}
+#release-note-meta,#release-note-status {font-size:12px;line-height:1.6;color:#7b847d;}
+#release-note-dialog .profile-dialog-actions {gap:8px;flex-wrap:wrap;}

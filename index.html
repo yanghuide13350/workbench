@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>工作台</title>
+  <link rel="stylesheet" href="/layout.css">
+  <link rel="stylesheet" href="/requirements.css?v=7">
+  <script src="/requirement_planning.js?v=1" defer></script>
+  <script src="/scheduled-scan.js?v=1" defer></script>
+  <script src="/main.js?v=17" defer></script>
+  <script src="/desktop.js?v=1" defer></script>
+  <script src="/branches.js?v=5" defer></script>
+  <script src="/project-order.js?v=2" defer></script>
+  <script src="/requirements.js?v=16" defer></script>
+  <script src="/ai-settings.js?v=2" defer></script>
+  <link rel="stylesheet" href="/git-worklogs.css?v=3">
+  <script src="/git-worklogs.js?v=5" defer></script>
+  <link rel="stylesheet" href="/task-reports.css?v=8">
+  <link rel="stylesheet" href="/theme.css?v=4">
+  <script src="/task-reports.js?v=9" defer></script>
+  <link rel="stylesheet" href="/workspace.css?v=19">
+  <link rel="stylesheet" href="/release-notes.css?v=1">
+  <script src="/release-notes.js?v=1" defer></script>
+  <link rel="stylesheet" href="/controls.css?v=2">
+  <script src="/controls.js?v=2" defer></script>
+  <link rel="stylesheet" href="/mascot.css?v=11">
+  <script src="/mascot.js?v=13" defer></script>
+  <script src="/pet-video.js?v=4" defer></script>
+</head>
+<body>
+  <div class="app-shell" data-current-view="home">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-pet-stage">
+        <button id="home-mascot" class="home-mascot" type="button" aria-label="逗逗毛绒小伙伴" title="点击换一个动作，闲置时会自己睡觉">
+          <span class="mascot-shadow" aria-hidden="true"></span>
+          <span class="mascot-motion"><span class="mascot-rig" aria-hidden="true">
+            <span class="pet-tail pet-part"></span>
+            <span class="pet-body pet-part"></span>
+            <span class="pet-head"><span class="pet-face pet-part"></span><span class="pet-eyelids pet-part"></span><span class="pet-sprout pet-part"></span></span>
+            <span class="pet-paw pet-paw-left pet-part"></span>
+            <span class="pet-paw pet-paw-right pet-part"></span>
+          </span><span class="pet-pose" aria-hidden="true"><img class="pet-pose-image" alt="" draggable="false"><img class="pet-pose-prop" alt="" draggable="false"><img class="pet-pose-detail" alt="" draggable="false"><span class="pet-sleep-symbols">z<span>z</span><span>z</span></span><span class="pet-think-spark">✧</span></span><span class="pet-pose" aria-hidden="true"><img class="pet-pose-image" alt="" draggable="false"><img class="pet-pose-prop" alt="" draggable="false"><img class="pet-pose-detail" alt="" draggable="false"><span class="pet-sleep-symbols">z<span>z</span><span>z</span></span><span class="pet-think-spark">✧</span></span></span>
+        </button>
+        </div>
+        <span class="brand-identity"><strong>工作台</strong><button id="brand-user" class="brand-user" type="button" aria-label="编辑用户信息" title="编辑用户信息"><span id="brand-user-name">用户</span><svg class="brand-edit-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5 4 4M4 20l4-1 12-12a2.8 2.8 0 0 0-4-4L4 15z"/></svg></button></span>
+      </div>
+      <nav aria-label="主导航">
+        <button class="nav-item active" data-view="home"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M9 21v-7h6v7"/></svg></span>首页</button>
+        <button class="nav-item" data-view="requirements"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 5 2 2 3-3M11 6h10m-18 6 2 2 3-3m3 2h10m-18 6 2 2 3-3m3 2h10"/></svg></span>需求跟踪</button>
+        <button class="nav-item" data-view="branches"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="18" cy="7" r="2"/><circle cx="6" cy="19" r="2"/><path d="M6 7v10M18 9a8 8 0 0 1-8 8H8"/></svg></span>分支清单</button>
+        <button class="nav-item" data-view="worklogs"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h4"/></svg></span>报工记录</button>
+        <button class="nav-item" data-view="reports"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 17v-4m5 4V8m5 9v-7"/></svg></span>统计报表</button>
+        <button class="nav-item" data-view="settings"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg></span>项目设置</button>
+      </nav>
+    </aside>
+
+    <div class="global-scan" role="group" aria-label="全局仓库扫描">
+      <button id="refresh-btn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 7a7 7 0 0 1 11.5-1L20 9M4 15l2.4 3A7 7 0 0 0 17.9 17"/></svg><span id="refresh-label">重新扫描</span></button>
+      <span title="工作日自动扫描：09:30、13:30、16:00；休息日不扫描" id="global-scan-status" role="status"></span>
+    </div>
+    <main class="main-area">
+      <header class="topbar">
+        <div class="topbar-intro"><div class="heading-row"><h1 id="page-title">首页</h1></div><span id="overview-projects" class="home-subtitle">正在读取项目</span></div>
+        <div class="top-actions" hidden><button id="settings-add-project" class="primary-btn" type="button" hidden>添加项目</button></div>
+      </header>
+      <nav class="mobile-nav" aria-label="移动端导航"><button class="nav-item" data-view="requirements">需求</button><button class="nav-item active" data-view="home">首页</button><button class="nav-item" data-view="branches">分支</button><button class="nav-item" data-view="worklogs">报工</button><button class="nav-item" data-view="reports">报表</button><button class="nav-item" data-view="settings">项目</button></nav>
+
+      <section id="view-home" class="view active">
+        <div class="code-metrics" aria-label="当前用户已进入远端引用的 Git 当量">
+          <article class="code-metric code-metric-primary"><span class="code-metric-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21 10 13l4 4L21 3"/><path d="M15 3h6v6"/></svg></span><div class="code-metric-label" id="daily-average-label">日均当量</div><div class="code-metric-value"><strong id="daily-average">—</strong><span id="daily-average-unit">当量 / 工作日</span></div></article>
+          <article class="code-metric"><span class="code-metric-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-13 4h3m-3 4h3m4-4h1"/></svg></span><div class="code-metric-label" id="code-month-label">本月当量</div><div class="code-metric-value"><strong id="code-month">—</strong><span id="code-month-unit">当量</span></div></article>
+        </div>
+        <div class="home-visuals">
+          <section class="capacity-card daily-card" aria-labelledby="daily-additions-title">
+            <div class="capacity-heading"><div><h2 id="daily-additions-title">本月当量趋势</h2></div></div>
+            <div id="daily-line-chart" class="daily-line-chart" role="img" aria-label="本月每天当量曲线图"></div>
+          </section>
+          <section class="capacity-card calendar-card" aria-labelledby="calendar-title">
+            <div class="capacity-heading work-calendar-heading"><h2 id="calendar-title">本月工作日历</h2><div class="work-calendar-actions"><button id="home-req-new" class="ghost-btn" type="button">新增需求</button><button id="home-req-all" class="ghost-btn" type="button">全部需求 →</button></div></div>
+            <div class="work-calendar-legend"><span id="work-calendar-month"></span><span>数字为当量</span><span class="work-calendar-release-key">有上线需求</span></div>
+            <div id="code-calendar" class="code-calendar" role="group" aria-label="本月当量与需求上线日历"></div>
+          </section>
+
+        </div>
+        <section class="capacity-card" aria-labelledby="project-additions-title">
+          <div class="capacity-heading"><div><h2 id="project-additions-title">本月项目当量</h2></div><span id="project-additions-count" class="capacity-source"></span></div>
+          <div id="project-additions-chart" class="capacity-chart project-additions-chart" role="img" aria-label="各项目本月当量柱状图"></div>
+        </section>
+      </section>
+
+      <section id="view-requirements" class="view">
+        <div class="req-workspace-head">
+          <div id="req-metrics" class="req-scope-tabs" role="group" aria-label="需求范围"></div>
+          <div class="release-note-head-actions"><button type="button" class="ghost-btn" data-release-notes>发版说明</button><button id="req-new" class="primary-btn" type="button">新增需求</button></div>
+        </div>
+        <div class="req-workspace-toolbar">
+          <div class="req-tabs" role="group" aria-label="需求视图"><button id="req-list-tab" type="button" aria-pressed="true">列表</button><button id="req-plan-tab" type="button" aria-pressed="false">排期</button></div>
+          <input id="req-search" type="search" placeholder="搜索需求或分支" aria-label="搜索需求">
+          <select id="req-project-filter" aria-label="筛选需求项目"></select>
+          <details id="req-more-filters" class="req-more-filters"><summary>更多筛选</summary><div class="req-filter-options"><label>上线范围<select id="req-date-filter"><option value="">全部日期</option><option value="today">今天及逾期</option><option value="soon">7天内上线</option></select></label><label>优先级<select id="req-priority-filter"><option value="">全部优先级</option><option value="普通">低</option><option value="重要">中</option><option value="紧急">高</option></select></label></div></details>
+          <select id="req-sort" aria-label="需求排序"><option value="recommended">综合排序</option><option value="time">上线时间</option><option value="importance">优先级</option></select>
+          <select id="req-view-switch" aria-label="更多视图"><option value="list">更多视图</option><option value="board">阶段看板</option></select>
+        </div>
+        <div id="req-view-summary" class="req-view-summary"></div>
+        <div id="req-schedule-views" class="req-schedule-views" role="group" aria-label="排期展示方式" hidden><button id="req-timeline-tab" type="button">时间轴</button><button id="req-calendar-tab" type="button">月历</button></div>
+        <div id="req-plan" hidden></div><div id="req-list"></div><div id="req-month-view" hidden></div><div id="req-board" class="req-board" hidden></div>
+        <details id="req-deleted" class="req-deleted" hidden><summary>已删除需求</summary><div id="req-deleted-list"></div></details>
+        <small id="req-sync" class="req-sync" role="status" hidden></small>
+      </section>
+      <section id="view-branches" class="view">
+        <div id="metric-row" class="branch-scopes" role="group" aria-label="分支范围"></div>
+        <div class="workspace-grid">
+          <section class="branch-panel" aria-label="分支清单">
+            <div class="branch-toolbar">
+              <input id="branch-search" type="search" placeholder="搜索分支、项目或备注" aria-label="搜索分支">
+              <select id="project-filter" aria-label="选择项目"></select>
+              <select id="attention-filter" aria-label="筛选状态"><option value="all">全部状态</option><option value="核对清理">核对清理</option><option value="等待测试">等待测试</option><option value="开发">开发</option><option value="测试">测试</option><option value="生产">生产</option><option value="长期未更新">长期未更新</option><option value="核对用途">核对用途</option><option value="正在使用">正在使用</option><option value="人工保留">人工保留</option><option value="发布留档">发布留档</option><option value="主线分支">主线分支</option></select>
+              <div class="branch-toolbar-actions"><button id="branch-clear" type="button" class="ghost-btn">重置</button><button type="button" class="ghost-btn" data-release-notes>发版说明</button><button id="project-order-open" class="ghost-btn" type="button">项目排序</button></div>
+            </div>
+            <div class="branch-list-summary"><span id="branch-count" class="muted"></span></div>
+            <div id="branch-list" class="branch-list"></div>
+          </section>
+
+        </div>
+      </section>
+
+      <section id="view-worklogs" class="view">
+        <div class="git-worklog-layout">
+
+          <section class="content-card git-day-panel" aria-labelledby="git-day-title">
+            <div class="git-day-header"><div class="section-heading"><h2 id="git-day-title">当天提交</h2><span id="git-day-count" class="muted"></span></div><div class="git-day-tools"><input id="git-day-date" type="date" aria-label="查看提交日期"><button id="git-day-previous" class="ghost-btn" type="button" disabled>上个有提交日</button></div></div>
+            <div id="git-day-commits"></div>
+            <div class="git-copy-section"><div class="section-heading"><h3>报工内容</h3><button id="git-copy-content" class="primary-btn" type="button" disabled>复制报工内容</button></div><textarea id="git-worklog-text" rows="8" aria-label="可复制的报工内容" placeholder="点击日期，生成当天报工内容"></textarea><span id="git-copy-status" role="status"></span></div>
+          </section>
+        </div>
+      </section>
+
+      <section id="view-reports" class="view">
+        <div class="content-card task-report-card">
+          <form id="task-report-controls" class="task-report-controls">
+            <div class="task-report-period-modes" role="group" aria-label="统计范围"><button type="button" data-period-mode="week" aria-pressed="true">按周</button><button type="button" data-period-mode="month" aria-pressed="false">按月</button><button type="button" data-period-mode="custom" aria-pressed="false">自定义</button></div>
+            <div class="task-report-period-fields" id="task-report-week-fields"><button type="button" class="ghost-btn task-report-step" data-period-step="-1" aria-label="上一周">‹</button><div class="task-report-week-picker"><span id="task-report-week-label">选择周</span><input id="task-report-week" type="hidden"><button type="button" id="task-report-week-trigger" class="task-report-week-trigger" aria-labelledby="task-report-week-label task-report-week-trigger" aria-controls="task-report-week-options" aria-expanded="false"></button><div id="task-report-week-options" class="task-report-week-options" aria-label="选择周" hidden></div></div><button type="button" class="ghost-btn task-report-step" data-period-step="1" aria-label="下一周">›</button></div>
+            <div class="task-report-period-fields" id="task-report-month-fields" hidden><button type="button" class="ghost-btn task-report-step" data-period-step="-1" aria-label="上个月">‹</button><label>选择月<input id="task-report-month" type="month" disabled></label><button type="button" class="ghost-btn task-report-step" data-period-step="1" aria-label="下个月">›</button></div>
+            <div class="task-report-period-fields task-report-custom-fields" id="task-report-custom-fields" hidden><label>开始日期<input id="task-report-start" type="date" disabled></label><span aria-hidden="true">至</span><label>结束日期<input id="task-report-end" type="date" disabled></label></div>
+            <span id="task-report-range" class="task-report-week-range" role="status"></span>
+            <label class="task-report-project">项目<select id="task-report-project"><option value="all">全部项目</option></select></label><button class="primary-btn" id="task-report-generate">生成报表</button>
+          </form>
+          <div class="task-report-actions"><span id="task-report-message" role="status">选择范围后生成报表。</span><button type="button" class="ghost-btn" id="task-report-ai" disabled>AI 整理标题</button><button type="button" class="ghost-btn" id="task-report-copy" disabled>复制到 Excel</button></div>
+          <div id="task-report-errors" role="alert"></div><div class="task-report-scroll"><table class="task-report-table"><thead><tr><th scope="col"><input id="task-report-select-all" type="checkbox" aria-label="选用全部报表记录" disabled></th><th scope="col">需求 / 项目</th><th scope="col" class="report-status-cell">状态</th><th scope="col" class="report-date-cell">提交时间</th><th scope="col" class="report-branch-cell">代码分支</th><th scope="col">详情</th></tr></thead><tbody id="task-report-body"><tr><td colspan="6" class="empty-state">选择范围后生成报表。</td></tr></tbody></table></div>
+        </div>
+
+      </section>
+
+      <section id="view-settings" class="view">
+        <div class="content-card ai-settings-card"><div class="section-heading"><h2>AI 配置</h2></div>
+          <p>用于生成分支名和整理报表标题。配置仅保存在本机，密钥不会随项目发布。</p>
+          <form id="ai-settings-form" class="form-grid">
+            <label>接口协议<select name="protocol"><option value="anthropic">Anthropic Messages</option><option value="openai">OpenAI 兼容 Chat Completions</option></select></label>
+            <div class="ai-model-picker"><label for="ai-model">模型名称</label><div class="ai-model-input"><input id="ai-model" name="model" required maxlength="160" placeholder="模型 ID" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="ai-model-options"><button id="ai-model-fetch" type="button" aria-label="获取模型列表" title="获取模型列表"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 17.9 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div><div id="ai-model-options" class="ai-model-options" role="listbox" aria-label="可用模型" hidden></div></div>
+            <label class="wide">接口地址<input name="base_url" type="url" required placeholder="https://example.com/v1" autocomplete="off"></label>
+            <label class="wide">API 密钥<input name="api_key" type="password" autocomplete="new-password" placeholder="输入 API 密钥"></label>
+            <label class="wide">思考模式<select name="thinking_mode"><option value="disabled">关闭思考（推荐）</option><option value="low">低强度思考</option><option value="default">跟随接口默认</option></select><small class="ai-thinking-hint">分支名和报表标题通常无需深度思考；接口不支持时可选择“跟随接口默认”。</small></label>
+            <div class="wide ai-settings-actions"><button type="submit" class="primary-btn">保存配置</button><button id="ai-test" type="button" class="ghost-btn">测试连接</button><span id="ai-settings-status" class="ai-settings-status" role="status" aria-live="polite" hidden><span class="ai-status-icon" aria-hidden="true"></span><span class="ai-status-text"></span></span></div>
+          </form>
+        </div>
+        <div class="content-card project-settings-card"><div class="section-heading"><h2>已添加项目</h2><span id="project-settings-count" class="muted"></span></div><div id="project-settings-list" class="project-settings-list"></div></div>
+        <details id="deleted-projects" class="content-card deleted-projects" hidden><summary>已移除项目 <span id="deleted-projects-count"></span></summary><div id="deleted-projects-list"></div></details>
+      </section>
+    </main>
+    <aside id="context-rail" class="context-rail" aria-label="页面辅助信息" hidden>
+          <section class="content-card git-calendar-panel" hidden aria-labelledby="git-calendar-title">
+            <div class="section-heading"><h2 id="git-calendar-title">提交日历</h2><button id="git-calendar-today" class="ghost-btn" type="button">今天</button></div>
+            <div class="git-calendar-controls"><button id="git-month-prev" class="ghost-btn" type="button" aria-label="上个月">‹</button><input id="git-calendar-month" type="month" aria-label="提交月份"><button id="git-month-next" class="ghost-btn" type="button" aria-label="下个月">›</button></div>
+            <div id="git-calendar-summary" class="git-calendar-summary">所有项目 · 正在读取提交</div>
+            <div class="git-calendar-weekdays" aria-hidden="true"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
+            <div id="git-worklog-calendar" class="git-worklog-calendar" aria-label="每日 Git 提交数"></div>
+            <p class="git-calendar-source">本人提交 · 本地及远端跟踪分支 · 按提交时间归日</p>
+            <div id="git-calendar-errors" role="status"></div>
+          </section>
+
+    </aside>
+  </div>
+  <dialog id="branch-detail-dialog" class="branch-detail-drawer" aria-labelledby="branch-detail-title">
+    <header class="branch-drawer-head"><span>分支详情</span><button id="branch-detail-close" class="ghost-btn" type="button" aria-label="关闭分支详情">关闭</button></header>
+    <div id="branch-detail-tabs" class="branch-detail-tabs" role="tablist" aria-label="分支详情内容"><button id="branch-overview-tab" type="button" role="tab" aria-selected="true" aria-controls="branch-overview-panel" data-branch-tab="overview">概览</button><button id="branch-record-tab" type="button" role="tab" aria-selected="false" aria-controls="branch-record-panel" tabindex="-1" data-branch-tab="record">编辑记录</button></div>
+    <div id="branch-detail" class="detail-content"></div>
+  </dialog>
+  <dialog id="project-dialog" class="profile-dialog project-dialog" aria-labelledby="project-dialog-title">
+    <div class="profile-dialog-head"><h2 id="project-dialog-title">添加项目</h2><button id="project-dialog-close" type="button" aria-label="关闭">×</button></div>
+    <form id="project-form" class="form-grid"><label class="wide">本机仓库绝对路径<input name="path" type="text" placeholder="本机 Git 仓库根目录的绝对路径" required><button id="choose-project-folder" class="ghost-btn" type="button" hidden>选择文件夹</button></label><label class="wide">显示名称<input name="name" type="text" maxlength="80" placeholder="留空时使用目录名"></label><input type="hidden" name="workflow_mode" id="project-workflow-mode" value="simple"><p id="project-workflow-hint" class="wide"></p><label>需求基线<input name="base_branch" type="text" maxlength="100" value="test" required></label><label><span id="project-dev-label">开发主线</span><input name="dev_branch" type="text" maxlength="100" value="dev" required></label><label><span id="project-test-label">测试主线</span><input name="test_branch" type="text" maxlength="100" value="test" required></label><label id="project-prod-field"><span id="project-prod-label">生产主线</span><input name="prod_branch" type="text" maxlength="100" value="master" required></label><div class="wide profile-dialog-actions"><button id="project-dialog-cancel" class="ghost-btn" type="button">取消</button><button id="project-submit" class="primary-btn" type="submit">添加项目</button></div></form>
+  </dialog>
+  <dialog id="req-action-dialog" class="profile-dialog" aria-labelledby="req-action-title">
+    <form id="req-action-form">
+      <div class="profile-dialog-head"><h2 id="req-action-title"></h2><button id="req-action-close" type="button" aria-label="关闭需求操作">×</button></div>
+      <p id="req-action-description"></p>
+      <label id="req-postpone-field">新的计划上线日期<input id="req-postpone-date" type="date"></label>
+      <p id="req-action-status" role="status"></p>
+      <div class="profile-dialog-actions"><button id="req-action-cancel" class="ghost-btn" type="button">取消</button><button id="req-action-submit" class="primary-btn" type="submit">确认</button></div>
+    </form>
+  </dialog>
+  <dialog id="project-order-dialog" class="project-order-dialog" aria-labelledby="project-order-title">
+    <div class="project-order-heading"><h2 id="project-order-title">项目排序</h2><div class="project-order-heading-actions"><button id="project-order-done" type="button" aria-label="完成排序">完成</button><button id="project-order-close" type="button" aria-label="关闭项目排序"><svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button></div></div>
+    <p class="project-order-hint">拖动右侧手柄调整顺序，自动保存</p>
+    <div id="project-order-list" class="project-order-list" role="list" aria-label="项目顺序"></div>
+    <p id="project-order-status" role="status"></p>
+  </dialog>
+  <dialog id="project-delete-dialog" class="profile-dialog" aria-labelledby="project-delete-title"><div class="profile-dialog-head"><h2 id="project-delete-title">移除项目</h2><button id="project-delete-close" type="button" aria-label="关闭">×</button></div><p id="project-delete-message"></p><p>移除后不再扫描和统计。30 天内可在“已移除项目”中恢复；到期彻底删除工作台中的项目及关联记录。Git 仓库文件始终保留。</p><div class="profile-dialog-actions"><button id="project-delete-cancel" class="ghost-btn" type="button">取消</button><button id="project-delete-confirm" class="delete-confirm-btn" type="button">确认移除</button></div></dialog>
+  <dialog id="home-release-dialog" class="profile-dialog home-release-dialog" aria-labelledby="home-release-title">
+    <div class="profile-dialog-head"><h2 id="home-release-title">当天上线需求</h2><button id="home-release-close" type="button" aria-label="关闭当天需求">×</button></div>
+    <div id="home-release-list"></div>
+  </dialog>
+  <dialog id="req-detail-dialog" class="req-detail-drawer" aria-labelledby="req-detail-title">
+    <header class="req-drawer-header"><span>需求详情</span><button id="req-detail-close" type="button" aria-label="关闭需求详情" title="关闭">×</button></header>
+    <div id="req-selected" class="req-selected"></div>
+  </dialog>
+  <dialog id="req-dialog" class="profile-dialog req-dialog" aria-labelledby="req-dialog-title">
+    <div class="profile-dialog-head"><h2 id="req-dialog-title">新增需求</h2><button id="req-close" type="button" aria-label="关闭">×</button></div>
+    <form id="req-form">
+      <div class="req-form-body">
+        <section class="req-info-section form-grid" aria-label="需求信息">
+          <label class="wide">需求标题<input name="title" maxlength="120" placeholder="例如：文件批量导出" required></label>
+          <label>所属项目<select name="project_id" required></select></label>
+          <label>计划上线日期<input name="release_date" type="date" required></label>
+          <input name="start_date" type="hidden"><input name="remind_at" type="hidden"><input name="progress" type="hidden" value="0"><input name="blocked" type="hidden"><input name="stage" type="hidden" value="待开发">
+          <label class="wide">需求说明与验收标准<textarea name="description" rows="3" maxlength="4000" placeholder="要解决什么问题？完成时应该是什么样？"></textarea></label>
+        </section>
+        <section class="req-optional-branch" aria-labelledby="req-development-branch-title">
+          <div class="req-section-heading"><h3 id="req-development-branch-title">开发分支</h3><span>选填</span></div>
+          <div id="req-inline-branch" class="req-inline-branch">
+            <label>关联方式<select id="req-branch-mode"><option value="none">暂不关联</option><option value="existing">关联已有分支</option><option value="new" selected>创建新分支</option></select></label>
+            <div id="req-branch-fields" hidden>
+              <div class="req-branch-picker">
+                <div class="req-branch-name-heading"><label for="req-branch-name">分支名称</label><div class="req-branch-ai-actions" id="req-branch-ai-actions"><button id="req-branch-ai" class="ghost-btn" type="button">AI 生成分支名</button></div></div>
+                <input id="req-branch-name" spellcheck="false" autocorrect="off" autocapitalize="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="req-branch-options" autocomplete="off" maxlength="160" placeholder="选择已有分支或输入新分支名">
+                <div id="req-branch-options" class="req-branch-options" role="listbox" aria-label="本机分支" hidden></div>
+                <span id="req-branch-ai-status" class="req-ai-status" role="status"></span>
+              </div>
+              <label id="req-base-label" hidden>基准分支<select id="req-base-select"></select></label>
+              <p id="req-branch-hint"></p>
+            </div>
+          </div>
+          <section id="req-branch-section" class="req-branch-section" hidden><div id="req-branch-content"></div></section>
+          <label class="req-branch-explanation">分支说明<textarea name="branch_explanation" rows="2" maxlength="500" placeholder="补充分支的工作范围（选填）"></textarea></label>
+        </section>
+        <p class="req-auto-stage">当前阶段：<strong id="req-auto-stage">待开发</strong><span>根据分支提交与合并情况自动更新</span></p>
+      </div>
+      <div class="req-form-footer"><button id="req-cancel" class="ghost-btn" type="button">取消</button><button class="primary-btn" type="submit">保存需求</button></div>
+    </form>
+  </dialog>
+  <dialog id="req-link-dialog" class="profile-dialog req-link-dialog" aria-labelledby="req-link-title">
+    <div class="profile-dialog-head"><h2 id="req-link-title">更换分支关联</h2><button id="req-link-close" type="button" aria-label="关闭分支关联">×</button></div>
+    <p id="req-link-current" class="req-link-current"></p>
+    <form id="req-link-form" class="form-grid">
+      <label id="req-link-mode-label" class="wide">关联方式<select id="req-link-mode"><option value="existing">关联已有分支</option><option value="new">创建新分支</option></select></label>
+      <div id="req-link-name-label" class="wide req-branch-picker"><label for="req-link-name">分支名称<input id="req-link-name" spellcheck="false" autocorrect="off" autocapitalize="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="req-link-options" autocomplete="off" maxlength="160" required placeholder="选择本机已有分支"></label><div id="req-link-options" class="req-branch-options" role="listbox" aria-label="本机分支" hidden></div></div><div class="req-branch-ai-actions" id="req-link-ai-actions"><button id="req-link-ai" class="ghost-btn" type="button">AI 生成分支名</button><span id="req-link-ai-status" role="status"></span></div>
+      <label id="req-link-base-label" class="wide" hidden>从哪个分支创建<select id="req-link-base"></select></label>
+      <p id="req-link-hint" class="wide">需求进度与排期保留，原关联记入变更记录。</p>
+      <p id="req-link-message" class="wide" role="status"></p>
+      <div class="wide profile-dialog-actions"><button id="req-link-cancel" class="ghost-btn" type="button">取消</button><button id="req-link-submit" class="primary-btn" type="submit">保存关联</button></div>
+    </form>
+  </dialog>
+  <dialog id="profile-dialog" class="profile-dialog" aria-labelledby="profile-dialog-title">
+    <form id="profile-form">
+      <div class="profile-dialog-head"><h2 id="profile-dialog-title">用户信息</h2><button id="profile-cancel" type="button" aria-label="关闭">×</button></div>
+      <p>填写 Git 提交中的作者名称，首页会按这个名称统计 Git 当量。</p>
+      <label for="profile-author">Git 提交作者名称</label>
+      <input id="profile-author" name="author" maxlength="40" autocomplete="name" required placeholder="例如：杨慧德">
+      <div class="profile-dialog-actions"><button id="profile-dismiss" type="button" class="ghost-btn">取消</button><button id="profile-save" type="submit" class="primary-btn">保存并重新统计</button></div>
+    </form>
+  </dialog>
+  <dialog id="branch-release-dialog" class="profile-dialog branch-release-dialog" aria-labelledby="branch-release-title">
+    <form id="branch-release-form">
+      <div class="profile-dialog-head"><h2 id="branch-release-title">分支上线</h2><button id="branch-release-close" type="button" aria-label="关闭上线窗口">×</button></div>
+      <p id="branch-release-summary"></p>
+      <label id="branch-release-target-label" for="branch-release-target">合并到哪个分支</label><select id="branch-release-target" name="target_branch" required></select>
+      <p id="branch-release-hint" class="branch-release-hint">确认当前分支已准备好合并。先拉取目标分支最新提交，再合并并推送到 origin；默认使用测试分支。</p>
+      <p id="branch-release-status" role="status" aria-live="polite"></p>
+      <div class="profile-dialog-actions"><button id="branch-release-cancel" type="button" class="ghost-btn">取消</button><button id="branch-release-submit" type="submit" class="primary-btn">确认合并并推送</button></div>
+    </form>
+  </dialog>
+  <dialog id="delete-branch-dialog" class="profile-dialog branch-delete-dialog" aria-labelledby="delete-branch-title">
+    <form id="delete-branch-form">
+      <div class="profile-dialog-head"><h2 id="delete-branch-title">删除分支</h2><button id="delete-branch-close" type="button" aria-label="关闭">×</button></div>
+      <p id="delete-branch-summary"></p>
+      <fieldset class="delete-scope"><legend>删除范围</legend>
+        <label id="delete-local-option"><input type="radio" name="scope" value="local" required>仅删除本地分支</label>
+        <label id="delete-all-option"><input type="radio" name="scope" value="all" required><span id="delete-all-label">同时删除本地和远端分支</span></label>
+      </fieldset>
+      <p class="delete-branch-warning">远端删除会连接 origin。若服务器上的提交已变化，删除会被拒绝；本机会保留提交恢复点。</p>
+      <label for="delete-branch-confirm-name">输入完整分支名称确认</label>
+      <input id="delete-branch-confirm-name" autocomplete="off" required>
+      <div class="profile-dialog-actions"><button id="delete-branch-cancel" type="button" class="ghost-btn">取消</button><button id="delete-branch-confirm" type="submit" class="delete-confirm-btn" disabled>确认删除</button></div>
+    </form>
+  </dialog>
+  <dialog id="task-report-detail" class="report-detail-dialog" aria-labelledby="report-detail-title">
+    <header class="report-detail-head"><div><span class="report-detail-eyebrow">提交详情</span><h2 id="report-detail-title"></h2></div><button id="report-detail-close" type="button" aria-label="关闭提交详情">×</button></header>
+    <div id="report-detail-content" class="report-detail-content"></div>
+    <footer class="report-detail-footer"><button id="report-detail-done" class="primary-btn" type="button">关闭</button></footer>
+  </dialog>
+  <dialog id="release-note-dialog" class="profile-dialog" aria-labelledby="release-note-title">
+    <div class="profile-dialog-head"><h2 id="release-note-title">发版说明</h2><button id="release-note-close" type="button" aria-label="关闭发版说明">×</button></div>
+    <label>发布记录<select id="release-note-history" aria-label="选择发布记录"></select></label>
+    <p id="release-note-meta" class="muted"></p>
+    <label>仓库名<input id="release-note-repository" readonly></label>
+    <label>本次发版内容<textarea id="release-note-content" rows="7" placeholder="用简短条目说明本次业务变化"></textarea></label>
+    <p id="release-note-status" role="status"></p>
+    <div class="profile-dialog-actions"><button id="release-note-ai" type="button" class="ghost-btn">AI 生成</button><button id="release-note-save" type="button" class="ghost-btn">保存修改</button><button id="release-note-copy" type="button" class="primary-btn">复制发版说明</button></div>
+  </dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

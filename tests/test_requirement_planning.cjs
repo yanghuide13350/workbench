@@ -1,0 +1,9 @@
+const test=require('node:test'), assert=require('node:assert/strict');
+const m=require('../requirement_planning.js');
+const today='2026-09-30', now=new Date('2026-09-30T12:00:00');
+const row=(id,extra={})=>({id,stage:'待开发',priority:'普通',release_date:'2026-10-09',start_date:'',remind_at:'',reminder_ack_for:'',blocked:'',...extra});
+test('calendar arithmetic crosses months and DST without shifting a day',()=>{assert.equal(m.days('2026-10-09',today),9);assert.equal(m.days('2026-11-02','2026-11-01'),1);assert.equal(m.days('2028-03-01','2028-02-28'),2);});
+test('reminders are due only at the time, persist acknowledgment, and stop after release',()=>{const r=row('a',{remind_at:'2026-09-30T12:00'});assert.equal(m.reminderDue(r,now),true);assert.equal(m.reminderDue(r,new Date('2026-09-30T11:59')),false);assert.equal(m.reminderDue({...r,reminder_ack_for:r.remind_at},now),false);assert.equal(m.reminderDue({...r,stage:'已上线'},now),false);});
+test('priority ordering uses risk, release windows, start dates then importance',()=>{const list=[row('future',{start_date:'2026-10-03',priority:'紧急'}),row('ready'),row('soon',{release_date:'2026-10-01'}),row('blocked',{blocked:'等待接口'}),row('remind',{remind_at:'2026-09-30T09:00'})];assert.deepEqual(list.sort((a,b)=>m.compare(a,b,today,now)).map(r=>r.id),['blocked','remind','soon','ready','future']);});
+test('next action skips blocked, future and released requirements when work is ready',()=>{assert.equal(m.next([row('blocked',{blocked:'接口'}),row('future',{start_date:'2026-10-02'}),row('done',{stage:'已上线'}),row('ready')],today,now).id,'ready');assert.equal(m.next([],today,now),undefined);});
+test('explicit sorts honor user time or importance preference',()=>{const a=row('early',{release_date:'2026-10-01'}), b=row('important',{priority:'紧急'});assert.ok(m.compare(a,b,today,now,'time')<0);assert.ok(m.compare(a,b,today,now,'importance')>0);});

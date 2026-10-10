@@ -1,0 +1,14 @@
+data/
+__pycache__/
+*.py[cod]
+.DS_Store
+artifacts/
+
+.venv-desktop/
+build/
+dist/
+*.spec
+
+# User-private AI settings and atomic write files
+ai-settings.json
+.ai-settings-*
