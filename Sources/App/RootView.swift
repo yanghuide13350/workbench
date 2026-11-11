@@ -207,9 +207,15 @@ struct ScanFooter: View {
             }
             Spacer(minLength: 4)
             Button { Task { await model.refresh() } } label: {
-                Image(systemName: "arrow.clockwise")
-                    .rotationEffect(.degrees(model.refreshing ? 360 : 0))
-                    .animation(model.refreshing ? .linear(duration: 1).repeatForever(autoreverses: false) : .default, value: model.refreshing)
+                // 不用 repeatForever：那种动画在扫描结束后不一定停得下来。只在扫描时按时间算角度，扫完这个视图就没了
+                if model.refreshing {
+                    TimelineView(.animation) { timeline in
+                        let turn = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1)
+                        Image(systemName: "arrow.clockwise").rotationEffect(.degrees(turn * 360))
+                    }
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                }
             }
             .buttonStyle(IconButtonStyle(size: 32))
             .disabled(model.refreshing)
