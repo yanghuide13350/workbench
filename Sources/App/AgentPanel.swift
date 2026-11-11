@@ -311,66 +311,149 @@ struct AgentMessageRow: View {
     }
 }
 
-/// 简单的 Markdown：``` 代码块单独排成等宽，其余按行渲染行内格式（粗体、代码、链接），# 标题加粗。
+/// 助手回答的排版：标题、段落、列表、代码块分开排，层次靠字号、间距和缩进区分。
+/// 只认常见的几种 Markdown 写法；提交号这类十六进制串自动换成等宽灰字，和正文拉开。
 struct MarkdownText: View {
     let text: String
 
+    enum Block {
+        case heading(String, level: Int)
+        case paragraph(String)
+        case bullet(String, depth: Int)
+        case numbered(String, String, depth: Int)
+        case quote(String)
+        case code(String)
+        case rule
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(Self.blocks(text).enumerated()), id: \.offset) { _, block in
-                if block.code {
-                    ScrollView(.horizontal) {
-                        Text(block.text).font(.system(size: 12.5, design: .monospaced)).foregroundStyle(Theme.ink)
-                            .textSelection(.enabled).padding(10)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.sunk))
-                } else {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(Array(block.text.components(separatedBy: "\n").enumerated()), id: \.offset) { _, line in
-                            Self.line(line)
-                        }
-                    }
-                    .textSelection(.enabled)
-                }
+        let blocks = Self.parse(text)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                Self.view(block)
+                    .padding(.top, index == 0 ? 0 : Self.gap(before: block, after: blocks[index - 1]))
             }
         }
+        .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    static func blocks(_ text: String) -> [(code: Bool, text: String)] {
-        var result: [(Bool, String)] = []
-        for (index, part) in text.components(separatedBy: "```").enumerated() {
-            if index % 2 == 1 {
-                // 去掉语言标记那一行
-                var lines = part.components(separatedBy: "\n")
-                if let first = lines.first, !first.contains(" "), lines.count > 1 { lines.removeFirst() }
-                let code = lines.joined(separator: "\n").trimmingCharacters(in: .newlines)
-                if !code.isEmpty { result.append((true, code)) }
-            } else {
-                let plain = part.trimmingCharacters(in: .newlines)
-                if !plain.isEmpty { result.append((false, plain)) }
-            }
+    /// 块之间的距离：标题前空得多，同一组列表项之间空得少。
+    static func gap(before block: Block, after previous: Block) -> CGFloat {
+        switch (previous, block) {
+        case (_, .heading): return 18
+        case (.heading, _): return 8
+        case (.bullet, .bullet), (.numbered, .numbered), (.bullet, .numbered), (.numbered, .bullet): return 6
+        default: return 10
         }
-        return result
     }
 
     @ViewBuilder
-    static func line(_ raw: String) -> some View {
-        let trimmed = raw.trimmingCharacters(in: .whitespaces)
-        if trimmed.isEmpty {
-            Color.clear.frame(height: 2)
-        } else if trimmed.hasPrefix("#") {
-            Text(inline(trimmed.drop { $0 == "#" }.trimmingCharacters(in: .whitespaces)))
-                .font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.ink).padding(.top, 4)
-        } else {
-            Text(inline(raw)).font(.system(size: 14)).foregroundStyle(Theme.ink).lineSpacing(3)
+    static func view(_ block: Block) -> some View {
+        switch block {
+        case .heading(let text, let level):
+            Text(inline(text))
+                .font(.system(size: level <= 2 ? 16 : 15, weight: .semibold))
+                .foregroundStyle(Theme.ink)
                 .fixedSize(horizontal: false, vertical: true)
+        case .paragraph(let text):
+            body(text)
+        case .bullet(let text, let depth):
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Circle().fill(depth == 0 ? Theme.ink3 : Theme.rule).frame(width: 5, height: 5).alignmentGuide(.firstTextBaseline) { $0[.bottom] + 4 }
+                body(text)
+            }
+            .padding(.leading, CGFloat(depth) * 16 + 2)
+        case .numbered(let marker, let text, let depth):
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(marker).font(.system(size: 14, weight: .semibold).monospacedDigit()).foregroundStyle(Theme.ink2)
+                    .frame(minWidth: 18, alignment: .trailing)
+                body(text)
+            }
+            .padding(.leading, CGFloat(depth) * 16)
+        case .quote(let text):
+            HStack(spacing: 10) {
+                Rectangle().fill(Theme.rule).frame(width: 3)
+                body(text, color: Theme.ink2)
+            }
+        case .code(let code):
+            ScrollView(.horizontal) {
+                Text(code).font(.system(size: 13, design: .monospaced)).foregroundStyle(Theme.ink)
+                    .padding(.horizontal, 12).padding(.vertical, 10)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.sunk))
+        case .rule:
+            Rectangle().fill(Theme.rule).frame(height: 1)
         }
     }
 
-    static func inline(_ text: String) -> AttributedString {
-        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+    static func body(_ text: String, color: Color = Theme.ink) -> some View {
+        Text(inline(text)).font(.system(size: 14)).foregroundStyle(color).lineSpacing(4)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    static func parse(_ text: String) -> [Block] {
+        var blocks: [Block] = []
+        var paragraph: [String] = []
+        var code: [String]? = nil
+        func flush() {
+            if !paragraph.isEmpty { blocks.append(.paragraph(paragraph.joined(separator: "\n"))); paragraph = [] }
+        }
+        for raw in text.components(separatedBy: "\n") {
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                if let lines = code { blocks.append(.code(lines.joined(separator: "\n"))); code = nil }
+                else { flush(); code = [] }
+                continue
+            }
+            if code != nil { code!.append(raw); continue }
+            let indent = raw.prefix { $0 == " " || $0 == "\t" }.count
+            let depth = min(2, indent / 2)
+            if trimmed.isEmpty { flush(); continue }
+            if trimmed == "---" || trimmed == "***" { flush(); blocks.append(.rule); continue }
+            if trimmed.hasPrefix("#") {
+                flush()
+                let level = trimmed.prefix { $0 == "#" }.count
+                blocks.append(.heading(trimmed.drop { $0 == "#" }.trimmingCharacters(in: .whitespaces), level: level))
+                continue
+            }
+            // 整行加粗的短句当小标题
+            if trimmed.hasPrefix("**"), trimmed.hasSuffix("**"), trimmed.count > 4, trimmed.count < 60,
+               !trimmed.dropFirst(2).dropLast(2).contains("**") {
+                flush(); blocks.append(.heading(String(trimmed.dropFirst(2).dropLast(2)), level: 3)); continue
+            }
+            if let marker = ["- ", "* ", "• ", "· "].first(where: { trimmed.hasPrefix($0) }) {
+                flush(); blocks.append(.bullet(String(trimmed.dropFirst(marker.count)), depth: depth)); continue
+            }
+            if let match = trimmed.range(of: "^[0-9]{1,2}[.、)）] ?", options: .regularExpression) {
+                flush()
+                let marker = trimmed[match].trimmingCharacters(in: .whitespaces)
+                let number = marker.filter(\.isNumber)
+                blocks.append(.numbered(number + ".", String(trimmed[match.upperBound...]), depth: depth)); continue
+            }
+            if trimmed.hasPrefix(">") { flush(); blocks.append(.quote(trimmed.dropFirst().trimmingCharacters(in: .whitespaces))); continue }
+            paragraph.append(trimmed)
+        }
+        if let lines = code { blocks.append(.code(lines.joined(separator: "\n"))) }
+        flush()
+        return blocks
+    }
+
+    /// 行内格式：粗体、斜体、链接交给系统解析；`代码` 和提交号用等宽灰字。
+    static func inline(_ raw: String) -> AttributedString {
+        // 提交号（7–12 位十六进制，字母数字都有）包成行内代码
+        let text = raw.replacingOccurrences(of: "(?<![`0-9A-Za-z/])([0-9a-f]{7,12})(?![`0-9A-Za-z/])", with: "`$1`", options: .regularExpression)
+        var result = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(raw)
+        for run in result.runs where run.inlinePresentationIntent?.contains(.code) == true {
+            result[run.range].font = .system(size: 13, design: .monospaced)
+            result[run.range].foregroundColor = Theme.ink2
+            result[run.range].backgroundColor = Theme.sunk
+        }
+        for run in result.runs where run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true {
+            result[run.range].font = .system(size: 14, weight: .semibold)
+        }
+        return result
     }
 }
 
