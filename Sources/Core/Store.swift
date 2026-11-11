@@ -61,6 +61,7 @@ final class Store: @unchecked Sendable {
         for (project, snapshot) in zip(needed, ConcurrentMap.run(needed, { p in Result { try Workflow.snapshot(p) } })) {
             snapshots[project.id] = snapshot
         }
+        var tips: [Int: (repo: String, oid: String)] = [:]
         for index in items.indices {
             var item = items[index]
             if !item.closedState.isEmpty {
@@ -88,6 +89,7 @@ final class Store: @unchecked Sendable {
                         item.stage = .shipped
                         item.actions = []
                         item.stageReason = "\(item.shippedAt.prefix(10)) 上线，之后分支上的改动不算在这个需求里"
+                        if state.presence == .present { tips[index] = (refs.repo, state.oid) }
                         if state.presence == .present, state.oid != item.shippedOid {
                             let count = Git.run(refs.repo, ["rev-list", "--count", item.shippedOid + ".." + state.oid]).output
                             item.reworkCommits = Int(count.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
@@ -107,6 +109,19 @@ final class Store: @unchecked Sendable {
                 item.stageReason = "项目已停用或移除"
             }
             items[index] = item
+        }
+        // 修复上线后，原需求的「上线后又有几个提交」要从最后一次上线（原需求或它的修复）往后数，
+        // 不然修复一上线、不再算进行中，原需求又拿老的上线点去数，今天页会再提示一遍记修复。
+        // 修复自己不再单独提示：后面再有提交，都挂到原需求上算。
+        for index in items.indices where items[index].isFix { items[index].reworkCommits = 0 }
+        for index in items.indices where !items[index].isFix && items[index].reworkCommits > 0 {
+            let parent = items[index]
+            guard let tip = tips[index] else { continue }
+            let latest = items.filter { $0.parentId == parent.id && $0.isFix && !$0.shippedOid.isEmpty && $0.branchName == parent.branchName }
+                .max { $0.shippedAt < $1.shippedAt }
+            guard let latest, Git.isAncestor(tip.repo, latest.shippedOid, tip.oid) else { continue }
+            let count = Git.run(tip.repo, ["rev-list", "--count", latest.shippedOid + ".." + tip.oid]).output
+            items[index].reworkCommits = Int(count.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
         }
         // 能读到分支时把现查的阶段记下来，分支以后被清理也知道它最后到了哪一步。
         for item in items where item.presence == .present && item.closedState.isEmpty && item.stage.rawValue != item.storedStage {

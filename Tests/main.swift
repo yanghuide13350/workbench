@@ -132,6 +132,8 @@ fix = try requirement(fixId)
 req = try requirement(saved.id)
 check(fix.stage == .shipped && fix.shippedOid == fixTip, "修复上线后自己封存")
 check(req.shippedOid == tip && req.stage == .shipped, "原需求的封存不被修复覆盖")
+check(req.reworkCommits == 0 && fix.reworkCommits == 0, "修复上线后，原需求不再按老上线点数提交：\(req.reworkCommits)")
+check(!Today.items(requirements: [req, fix], todayCommits: 0, worklogCopiedOn: "").contains { $0.kind == .rework }, "修复上线后今天页不再提示记修复")
 let watching = try Branches.scan(store: store, project: try store.projects()[0]).first { $0.name == "feature/export" }?.category
 check(watching == .watching, "刚上线的分支是观察中")
 
