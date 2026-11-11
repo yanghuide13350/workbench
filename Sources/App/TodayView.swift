@@ -9,6 +9,7 @@ struct TodayView: View {
                 header
                 metrics
                 TodoCard()
+                if !model.suggestions.isEmpty { SuggestionCard() }
                 MonthCalendar()
             }
             .padding(.horizontal, 36).padding(.top, 34).padding(.bottom, 40)
@@ -240,6 +241,53 @@ struct TodoCard: View {
             }
         }
         .card()
+    }
+}
+
+/// 助手看过了：待办以外、值得留意的几件事。每条可以跳过去处理，也可以交给助手接着查。
+struct SuggestionCard: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                AgentGlow(active: false, size: 22)
+                Text("助手看过了").font(Theme.section).foregroundStyle(Theme.ink)
+                Text("\(model.suggestions.count) 件").font(.system(size: 14)).foregroundStyle(Theme.ink3)
+                Spacer()
+                Text("扫描后自动检查，不用模型").font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
+            }
+            VStack(spacing: 2) {
+                ForEach(model.suggestions) { item in SuggestionRow(item: item) }
+            }
+        }
+        .card()
+    }
+}
+
+struct SuggestionRow: View {
+    @Environment(AppModel.self) private var model
+    let item: Suggestions.Item
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 14) {
+            IconTile(symbol: item.symbol, tint: AgentGlow.amber, soft: Theme.amberSoft, size: 36)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
+                Text(item.detail).font(.system(size: 13)).foregroundStyle(Theme.ink2).lineLimit(1)
+            }
+            Spacer(minLength: 12)
+            if let question = item.question {
+                Button("问助手") { model.ask(question) }.buttonStyle(QuietButtonStyle(color: Theme.accent))
+            }
+            Button(item.actionLabel) { model.open(item) }.buttonStyle(SecondaryButtonStyle())
+        }
+        .padding(.horizontal, 12).padding(.vertical, 11)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(hovering ? Theme.sunk : .clear))
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .onTapGesture { model.open(item) }
     }
 }
 

@@ -26,6 +26,11 @@ struct RootView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Theme.paper)
+            .overlay(alignment: .bottomTrailing) {
+                if !model.agent.showing && model.startupError == nil {
+                    AgentLauncher().padding(.trailing, 28).padding(.bottom, 28).transition(.scale.combined(with: .opacity))
+                }
+            }
             // 助手浮在右侧，盖在内容上面：不挤窄页面，卡片和日历的排版不受影响
             .overlay(alignment: .trailing) {
                 if model.agent.showing && model.startupError == nil {
@@ -107,7 +112,6 @@ struct Sidebar: View {
             .padding(.horizontal, 10)
 
             Spacer()
-            AgentNavItem().padding(.horizontal, 10)
             NavItem(page: .settings, badge: 0, shortcut: 0).padding(.horizontal, 10)
             ScanFooter().padding(12)
         }
@@ -167,34 +171,23 @@ struct NavItem: View {
     }
 }
 
-/// 侧栏里打开助手的入口：和导航项同样的高度和字号，图标用琥珀色的光。
-struct AgentNavItem: View {
+/// 助手入口：内容区右下角的光点按钮，每一页都在同一个位置；面板打开时收起。
+struct AgentLauncher: View {
     @Environment(AppModel.self) private var model
     @State private var hovering = false
 
     var body: some View {
-        let on = model.agent.showing
         Button { model.agent.toggle(model.store) } label: {
-            HStack(spacing: 11) {
-                AgentGlow(active: model.agent.running, size: 20).frame(width: 20)
-                Text("助手").font(.system(size: 15, weight: on ? .semibold : .regular))
-                    .foregroundStyle(on ? Theme.ink : Theme.ink2)
-                Spacer()
-                Text("⌘J").font(.system(size: 12)).foregroundStyle(Theme.ink3)
-            }
-            .padding(.horizontal, 12).frame(height: 40)
-            .background {
-                if on {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Theme.sheet)
-                        .shadow(color: .black.opacity(0.07), radius: 6, y: 2)
-                } else if hovering {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.black.opacity(0.035))
-                }
-            }
-            .contentShape(Rectangle())
+            AgentGlow(active: model.agent.running, size: 30)
+                .frame(width: 54, height: 54)
+                .background(Circle().fill(Theme.sheet).shadow(color: .black.opacity(hovering ? 0.18 : 0.12), radius: hovering ? 14 : 10, y: 4))
+                .overlay(Circle().strokeBorder(Color.black.opacity(0.05)))
+                .scaleEffect(hovering ? 1.05 : 1)
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.15), value: hovering)
         .help("助手（⌘J）")
     }
 }

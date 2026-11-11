@@ -59,7 +59,11 @@ struct ReposView: View {
         }
         .overlay(alignment: .bottom) { if !selection.isEmpty { selectionBar.padding(.bottom, 22) } }
         .animation(.easeOut(duration: 0.2), value: detailId)
-        .task { if model.branches.isEmpty { await model.loadBranches() } else { await model.refreshBranchesIfHeadsChanged() }; rebuild() }
+        .task {
+            if let requested = model.requestedBranchCategory { category = requested; model.requestedBranchCategory = nil }
+            if model.branches.isEmpty { await model.loadBranches() } else { await model.refreshBranchesIfHeadsChanged() }
+            rebuild()
+        }
         // 在终端或 IDE 里切了分支再回来，「正在用」跟着更新，不会删的时候才发现不能删
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await model.refreshBranchesIfHeadsChanged() }

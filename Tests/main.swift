@@ -442,5 +442,34 @@ let purged = AgentJournal.purge(store, now: Date().addingTimeInterval(86400 * 40
 let leftover = try AgentJournal.messages(store, conversation: conversationId)
 check(purged >= 2 && leftover.isEmpty, "过了 30 天连消息一起删")
 
+// MARK: 今天页建议
+
+func fakeBranch(_ name: String, category: BranchCategory = .active, idle: Int?, local: Bool = true, remote: Bool = true) -> BranchInfo {
+    BranchInfo(projectId: 1, projectName: "示例项目", name: name, localOid: local ? "a" : nil, remoteOid: remote ? "b" : nil,
+               modified: nil, subject: "", daysIdle: idle, sync: "", checkedOut: false, inTest: false, inProd: false,
+               stage: .developing, isMainline: false, category: category, purpose: "", keepReason: "", workStage: "", requirementTitle: nil)
+}
+func fakeRequirement(_ id: String, stage: Stage, release: String, branch: String = "") -> Requirement {
+    var r = Requirement(row: ["id": .text(id), "project_id": .int(1), "title": .text("需求" + id), "release_date": .text(release), "branch_name": .text(branch)],
+                        projectName: "示例项目")
+    r.stage = stage
+    return r
+}
+let suggestionDay = "2026-11-11"
+let suggested = Suggestions.make(requirements: [
+    fakeRequirement("a", stage: .developing, release: "2026-11-17", branch: "feature/a"),   // 6 天后上线，分支 5 天没动
+    fakeRequirement("b", stage: .developing, release: "2026-11-13", branch: "feature/b"),   // 2 天后：待办已经提醒，这里不重复
+    fakeRequirement("c", stage: .todo, release: "2026-11-16"),                              // 5 天后上线还没开始
+    fakeRequirement("d", stage: .developing, release: "2026-11-18", branch: "feature/d"),   // 昨天还有提交，不算停滞
+], branches: [
+    fakeBranch("feature/a", idle: 5), fakeBranch("feature/b", idle: 6), fakeBranch("feature/d", idle: 1),
+    fakeBranch("feature/local", idle: 2, remote: false), fakeBranch("old/x", category: .cleanable, idle: 40),
+    fakeBranch("old/y", category: .cleanable, idle: 60, remote: false),
+], today: suggestionDay)
+let suggestedIds = suggested.map(\.id)
+check(suggestedIds == ["stalled-a", "notstarted-c", "unpushed", "cleanable"], "建议按规则挑出 4 条：\(suggestedIds)")
+check(suggested.first { $0.id == "unpushed" }?.title.hasPrefix("1 个分支") == true, "可清理的本地分支不算没推")
+check(suggested.first { $0.id == "cleanable" }?.action == .branches(.cleanable), "可清理跳到仓库页的可清理分类")
+
 print(failures == 0 ? "全部通过：\(passed) 项" : "失败 \(failures) 项，通过 \(passed) 项")
 exit(failures == 0 ? 0 : 1)

@@ -32,6 +32,10 @@ final class AppModel {
     var month: Worklog.Month?
     var requirements: [Requirement] = []
     var todayItems: [Today.Item] = []
+    /// 今天页「助手看过了」：扫描完按规则算出来的几条提醒。
+    var suggestions: [Suggestions.Item] = []
+    /// 从别的页面跳到仓库页时要选中的分类（外层 Optional 表示有没有请求）。
+    var requestedBranchCategory: BranchCategory?? = nil
 
     var refreshing = false
     var lastRefresh: Date?
@@ -94,14 +98,39 @@ final class AppModel {
             lastRefresh = Date()
             rebuildToday()
             await refreshHeads()
+            // 分支扫描放后面：今天页先出来，「助手看过了」等分支扫完再补上
+            Task { await loadBranches() }
         case .failure(let error):
             refreshError = error.localizedDescription
         }
     }
 
+    func rebuildSuggestions() {
+        suggestions = branches.isEmpty && branchesLoadedAt == nil ? [] : Suggestions.make(requirements: requirements, branches: branches)
+    }
+
+    func open(_ suggestion: Suggestions.Item) {
+        switch suggestion.action {
+        case .requirement(let id):
+            selectedRequirementId = id
+            page = .requirements
+        case .branches(let category):
+            requestedBranchCategory = .some(category)
+            page = .repos
+        }
+    }
+
+    /// 「问助手」：打开面板，直接把问题发出去。
+    func ask(_ question: String) {
+        if !agent.showing { agent.toggle(store) }
+        agent.newConversation()
+        agent.send(question, model: self)
+    }
+
     func rebuildToday() {
         let copied = store?.setting("worklog_copied_date") ?? ""
         todayItems = Today.items(requirements: requirements, todayCommits: todayCommits.count, worklogCopiedOn: copied)
+        rebuildSuggestions()
         // 待办数只在侧栏"今天"上显示，Dock 图标不挂角标，免得一直打扰
         NSApp?.dockTile.badgeLabel = nil
     }
@@ -228,6 +257,7 @@ final class AppModel {
         branchErrors = errors
         branchesLoadedAt = Date()
         branchesLoading = false
+        rebuildSuggestions()
     }
     /// 回到窗口时调用：各仓库检出的分支和上次扫描时不一样（在终端或 IDE 里切过分支），就重新扫描分支。
     /// 只读一次 worktree 列表，没变化时不重扫。
