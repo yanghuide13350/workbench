@@ -1,0 +1,13 @@
+.DS_Store
+build/
+__pycache__/
+*.py[cod]
+
+# 本机数据、实验产物和旧版遗留
+data/
+artifacts/
+.venv-desktop/
+
+# AI 配置（含密钥）和原子写入的临时文件
+ai-settings.json
+.ai-settings-*
