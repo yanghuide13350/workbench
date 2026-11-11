@@ -53,6 +53,7 @@ struct WorkbenchApp: App {
             CommandMenu("工作台") {
                 Button("重新扫描") { Task { await model.refresh() } }.keyboardShortcut("r")
                 Button("复制今天的报工") { model.copyWorklog() }.keyboardShortcut("c", modifiers: [.command, .shift])
+                Button(model.agent.showing ? "关闭助手" : "打开助手") { model.agent.toggle(model.store) }.keyboardShortcut("j")
                 Divider()
                 ForEach(Array(Page.allCases.filter { $0 != .settings }.enumerated()), id: \.element) { index, page in
                     Button(page.rawValue) { model.page = page }.keyboardShortcut(KeyEquivalent(Character(String(index + 1))))

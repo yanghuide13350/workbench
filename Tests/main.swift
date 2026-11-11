@@ -352,5 +352,95 @@ let expected = Equivalent.model.perDay + Equivalent.value(bySubject["加功能"]
     + Equivalent.value(bySubject["旁支"]!.files[0])
 check(eqDays.count == 1 && today.commits == 5 && today.equivalent == Int(expected.rounded()), "复制的那份不重复算：\(today.equivalent) vs \(expected)")
 
+// MARK: 助手
+
+// 可信接口：只认本机地址或手动标记过的域名，换了接口地址自动失效
+var aiConfig = AIConfig()
+aiConfig.baseURL = "https://model.example.com/v1"; aiConfig.apiKey = "k"
+check(!aiConfig.allowsSource, "远程接口默认不能读源码")
+aiConfig.trustedHost = aiConfig.host
+check(aiConfig.allowsSource, "标记后可以读源码")
+try AI.save(store, aiConfig)
+check(AI.load(store).allowsSource, "标记存下来了")
+aiConfig.baseURL = "https://other.example.com/v1"
+try AI.save(store, aiConfig)
+check(!AI.load(store).allowsSource && AI.load(store).trustedHost.isEmpty, "换了接口地址，标记作废")
+var localConfig = AIConfig(); localConfig.baseURL = "http://127.0.0.1:11434/v1"
+check(localConfig.allowsSource, "本机接口默认可信")
+check(AgentTools.available(aiConfig).allSatisfy { !$0.readsSource }, "不可信接口拿不到读源码的工具")
+check(AgentTools.available(localConfig).contains { $0.name == "read_file" }, "可信接口有读文件工具")
+
+// 消息组装：Anthropic 把连续的工具结果合进一条 user；OpenAI 只带回本轮的思考内容
+var askAgain = AgentMessage(role: .assistant); askAgain.reasoning = "旧的思考"; askAgain.text = "上一问的回答"
+var callTwo = AgentMessage(role: .assistant); callTwo.reasoning = "这轮的思考"
+callTwo.toolCalls = [.init(id: "c1", name: "list_projects", arguments: "{}"), .init(id: "c2", name: "get_today", arguments: "{}")]
+var r1 = AgentMessage(role: .tool); r1.toolCallId = "c1"; r1.text = "a"
+var r2 = AgentMessage(role: .tool); r2.toolCallId = "c2"; r2.text = "b"
+let convo = [AgentMessage.user("第一问"), askAgain, AgentMessage.user("第二问"), callTwo, r1, r2]
+let anthropicWire = LLMClient.anthropicBody(aiConfig, system: "s", messages: convo, tools: [])["messages"] as? [[String: Any]] ?? []
+check(anthropicWire.count == 5 && (anthropicWire.last?["content"] as? [[String: Any]])?.count == 2, "两个工具结果合进一条消息：\(anthropicWire.count)")
+var dsConfig = aiConfig; dsConfig.protocolName = "openai"; dsConfig.model = "deepseek-chat"
+let openAIWire = LLMClient.openAIBody(dsConfig, system: "s", messages: convo, tools: [])["messages"] as? [[String: Any]] ?? []
+let assistants = openAIWire.filter { $0["role"] as? String == "assistant" }
+check(assistants.count == 2 && assistants[0]["reasoning_content"] == nil && assistants[1]["reasoning_content"] as? String == "这轮的思考",
+      "DeepSeek 只带回当前这一问的思考内容")
+check(openAIWire.filter { $0["role"] as? String == "tool" }.count == 2, "工具结果各一条")
+
+// 中途停止留下没结果的工具调用，补上「已停止」
+let repairedHistory = AgentRunner.repaired([AgentMessage.user("问"), callTwo, r1])
+check(repairedHistory.count == 4 && repairedHistory.last?.toolCallId == "c2" && repairedHistory.last?.failed == true, "补上缺的工具结果")
+
+// 读源码：路径限定在项目里，引用按两种写法都能找到
+let codeWork = root + "/code"
+_ = Git.run(root, ["init", "-b", "main", codeWork])
+sh(codeWork, "config", "user.name", "测试员"); sh(codeWork, "config", "user.email", "t@example.com")
+func put(_ path: String, _ text: String) {
+    let full = codeWork + "/" + path
+    try? FileManager.default.createDirectory(atPath: (full as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+    try? text.write(toFile: full, atomically: true, encoding: .utf8)
+}
+put("src/components/ConfirmButton.vue", "<template><button v-if=\"visible\">确认</button></template>\n")
+put("src/views/order/List.vue", "<template>\n  <confirm-button />\n</template>\n<script>\nimport ConfirmButton from '@/components/ConfirmButton.vue'\n</script>\n")
+put("src/views/stock/Detail.vue", "<template><ConfirmButton></ConfirmButton></template>\n")
+put("src/components/Panel.vue", "<script>import ConfirmButtonGroup from './ConfirmButtonGroup'</script>\n")
+sh(codeWork, "add", "."); sh(codeWork, "commit", "-m", "init")
+try? FileManager.default.createSymbolicLink(atPath: codeWork + "/outside", withDestinationPath: root + "/data")
+let codeProject = Project(row: ["id": .int(99), "name": .text("代码项目"), "path": .text(URL(fileURLWithPath: codeWork).resolvingSymlinksInPath().path),
+                                "dev_branch": .text("dev"), "test_branch": .text("test"), "prod_branch": .text("main"), "base_branch": .text("main")])
+let codeContext = ToolContext(store: store, projects: [codeProject], author: "测试员")
+expectError("相对路径") { _ = try CodeTools.relativePath("../secret") }
+expectError("相对路径") { _ = try CodeTools.relativePath("/etc/passwd") }
+expectError("相对路径") { _ = try CodeTools.relativePath("--output=x") }
+expectError("项目目录") { _ = try CodeTools.readFile(project: codeProject, path: "outside/workbench.sqlite3") }
+let readOut = try CodeTools.read.run(codeContext, ToolArgs("{\"project\":\"代码项目\",\"path\":\"src/views/order/List.vue\",\"start_line\":2,\"end_line\":2}"))
+check(readOut.text.contains("2\t  <confirm-button />") && !readOut.text.contains("import") && readOut.sensitive, "按行号读文件")
+let searchOut = try CodeTools.search.run(codeContext, ToolArgs("{\"project\":\"99\",\"query\":\"v-if\"}"))
+check(searchOut.text.contains("src/components/ConfirmButton.vue:1:"), "搜代码带文件和行号")
+check(CodeTools.nameVariants("src/components/ConfirmButton.vue") == ["ConfirmButton", "confirm-button"], "组件名两种写法：\(CodeTools.nameVariants("src/components/ConfirmButton.vue"))")
+let usageOut = try CodeTools.usages.run(codeContext, ToolArgs("{\"project\":\"代码项目\",\"name\":\"ConfirmButton\"}"))
+check(usageOut.summary == "2 个文件 · 页面 2 个", "两个页面引用，ConfirmButtonGroup 不算：\(usageOut.summary)")
+
+// 不可信接口下，就算模型硬调读源码的工具也不执行
+let blocked = AgentRunner.execute(.init(id: "x", name: "read_file", arguments: "{\"project\":\"代码项目\",\"path\":\"src/views/order/List.vue\"}"),
+                                  context: codeContext, config: aiConfig, conversation: try AgentJournal.create(store, title: "测试"))
+check(blocked.failed && !blocked.text.contains("confirm-button"), "不可信接口不执行读源码")
+
+// 对话记录：存取一致，过了保留期删掉，永久保留不删
+let conversationId = try AgentJournal.create(store, title: "上周改了什么")
+try AgentJournal.append(store, conversation: conversationId, AgentMessage.user("上周改了什么"))
+try AgentJournal.append(store, conversation: conversationId, callTwo)
+let loaded = try AgentJournal.messages(store, conversation: conversationId)
+check(loaded.count == 2 && loaded[1].toolCalls.count == 2 && loaded[1].reasoning == "这轮的思考", "对话记录存取一致")
+let testConversation = try AgentJournal.conversations(store).first { $0.title == "测试" }?.id ?? ""
+let blockedSteps = try AgentJournal.steps(store, conversation: testConversation)
+check(blockedSteps.count == 1 && blockedSteps[0].ok == false && blockedSteps[0].tool == "read_file", "失败的调用也记了一步")
+try store.setSetting(AgentJournal.retentionKey, "0")
+check(AgentJournal.purge(store, now: Date().addingTimeInterval(86400 * 400)) == 0, "永久保留不删")
+try store.setSetting(AgentJournal.retentionKey, "30")
+check(AgentJournal.purge(store, now: Date().addingTimeInterval(86400 * 10)) == 0, "没到 30 天不删")
+let purged = AgentJournal.purge(store, now: Date().addingTimeInterval(86400 * 40))
+let leftover = try AgentJournal.messages(store, conversation: conversationId)
+check(purged >= 2 && leftover.isEmpty, "过了 30 天连消息一起删")
+
 print(failures == 0 ? "全部通过：\(passed) 项" : "失败 \(failures) 项，通过 \(passed) 项")
 exit(failures == 0 ? 0 : 1)

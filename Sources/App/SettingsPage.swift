@@ -307,13 +307,14 @@ struct AISection: View {
     @State private var models: [String] = []
     @State private var status: (String, Bool)?
     @State private var busy = false
+    @State private var retention = "30"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             SectionHeader("AI 配置") {
                 if hasKey { Label("已配置", systemImage: "checkmark.seal.fill").font(.system(size: 12.5)).foregroundStyle(Theme.moss) }
             }
-            Text("用来起分支名、整理报表标题和发版说明。只发需求标题、说明、提交信息和源码路径，不发源码内容；配置只存在本机。")
+            Text("起分支名、整理报表标题、写发版说明用上面这套；助手和它共用接口和密钥，模型和思考强度单独配。配置只存在本机。")
                 .font(.system(size: 12.5)).foregroundStyle(Theme.ink3).fixedSize(horizontal: false, vertical: true)
             FormField("接口协议") {
                 Segmented(options: [("anthropic", "Anthropic Messages"), ("openai", "OpenAI 兼容")], selection: $config.protocolName).frame(maxWidth: 420)
@@ -332,6 +333,23 @@ struct AISection: View {
             FormField("思考模式", hint: "起名、整理标题一般不用深度思考；接口不支持思考参数就选跟随默认") {
                 Segmented(options: [("disabled", "关闭"), ("low", "低强度"), ("default", "跟随接口默认")], selection: $config.thinkingMode).frame(maxWidth: 420)
             }
+            Text("助手").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.ink).padding(.top, 6)
+            FormField("助手用的模型", hint: "留空就和上面用同一个") {
+                BranchField(text: $config.agentModel, options: models)
+            }
+            FormField("思考强度", hint: "越高想得越久，复杂的代码问题用中或高") {
+                Segmented(options: [("low", "低"), ("medium", "中"), ("high", "高")], selection: $config.agentThinking).frame(maxWidth: 320)
+            }
+            FormField("读源码", hint: sourceHint) {
+                Toggle(isOn: trustBinding) {
+                    Text("这个接口是内部部署的，允许助手把源码发给它").font(.system(size: 14)).foregroundStyle(Theme.ink)
+                }
+                .toggleStyle(.checkbox)
+                .disabled(config.host.isEmpty || config.isLocal)
+            }
+            FormField("对话记录保留", hint: "超过保留期的对话在下次打开工作台时删掉") {
+                Segmented(options: [("30", "30 天"), ("90", "90 天"), ("0", "永久")], selection: $retention).frame(maxWidth: 320)
+            }
             HStack(spacing: 10) {
                 if let status {
                     Label(status.0, systemImage: status.1 ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
@@ -346,8 +364,21 @@ struct AISection: View {
         .onAppear(perform: load)
     }
 
+    /// 勾选记下的是当前接口的域名，接口地址一改就不再匹配，自动关闭。
+    private var trustBinding: Binding<Bool> {
+        Binding(get: { config.allowsSource }, set: { config.trustedHost = $0 ? config.host : "" })
+    }
+
+    private var sourceHint: String {
+        if config.host.isEmpty { return "先填接口地址" }
+        if config.isLocal { return "本机接口，默认可以读源码" }
+        return "勾选的是 \(config.host)。只给内部部署的模型打开；以后换了接口地址会自动取消，要重新确认"
+    }
+
     private func load() {
         guard let store = model.store else { return }
+        retention = String(AgentJournal.retentionDays(store))
+        if !["30", "90", "0"].contains(retention) { retention = "30" }
         var loaded = AI.load(store)
         hasKey = !loaded.apiKey.isEmpty
         loaded.apiKey = ""
@@ -363,7 +394,11 @@ struct AISection: View {
 
     private func save() {
         guard let store = model.store else { return }
-        do { try AI.save(store, config); status = ("已保存", true); load() } catch { status = (error.localizedDescription, false) }
+        do {
+            try AI.save(store, config)
+            try store.setSetting(AgentJournal.retentionKey, retention)
+            status = ("已保存", true); load()
+        } catch { status = (error.localizedDescription, false) }
     }
 
     private func test() {

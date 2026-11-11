@@ -28,6 +28,17 @@ enum SnapshotRunner {
             try? await Task.sleep(for: .milliseconds(page == .worklog ? 2500 : 600))
             capture(to: "\(directory)/\(page.rawValue).png")
         }
+        // 助手面板：空状态和最近一段对话
+        model.page = .today
+        model.agent.showing = true
+        try? await Task.sleep(for: .milliseconds(900))
+        capture(to: "\(directory)/助手-空.png")
+        if let store = model.store, let latest = (try? AgentJournal.conversations(store))?.first {
+            model.agent.open(latest.id, store: store)
+            try? await Task.sleep(for: .milliseconds(1500))
+            capture(to: "\(directory)/助手.png")
+        }
+        model.agent.showing = false
         // 弹窗只渲染不提交：新建需求表单、发布确认
         model.page = .requirements
         model.showingNewRequirement = true

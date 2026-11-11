@@ -22,7 +22,7 @@ fi
 OPT=(-Onone -g)
 [[ $MODE == release ]] && OPT=(-O)
 COMMON=(-swift-version 5 -target arm64-apple-macos14.0 -lsqlite3 $FIX $OPT)
-CORE=(Sources/Core/*.swift)
+CORE=(Sources/Core/**/*.swift)
 
 swiftc $COMMON -o $OUT/wbctl $CORE Sources/CLI/*.swift
 swiftc $COMMON -o $OUT/wbtest $CORE Tests/*.swift

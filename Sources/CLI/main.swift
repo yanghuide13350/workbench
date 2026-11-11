@@ -93,6 +93,33 @@ func days(_ start: String, _ end: String) throws {
     print("合计\t当量 \(total.equivalent)\t行数 \(total.lines)\t提交 \(total.commits)")
 }
 
+/// 在命令行里问助手一个问题，打印每一步工具调用和最终回答。用来对真实接口做冒烟测试和评测。
+/// 用法：WORKBENCH_DATA_DIR=<数据副本> wbctl ask "问题"
+func ask(_ question: String) async throws {
+    let store = try Store()
+    let config = AI.load(store)
+    let conversation = try AgentJournal.create(store, title: "命令行：" + question)
+    let started = Date()
+    try AgentJournal.append(store, conversation: conversation, .user(question))
+    print("接口 \(config.host) · 模型 \(config.resolvedAgentModel) · 思考 \(config.agentThinking) · \(config.allowsSource ? "可以读源码" : "不读源码")")
+    for await event in AgentRunner.run(config: config, store: store, conversation: conversation,
+                                        history: [.user(question)], scene: AgentScene(page: "命令行")) {
+        switch event {
+        case .delta: break
+        case .message(let m) where m.role == .assistant:
+            try? AgentJournal.append(store, conversation: conversation, m)
+            if !m.reasoning.isEmpty { print("  [思考 \(m.reasoning.count) 字]") }
+            for call in m.toolCalls { print("  → \(call.name) \(call.arguments.prefix(160))") }
+            if !m.text.isEmpty { print("\n" + m.text + "\n") }
+        case .message(let m):
+            try? AgentJournal.append(store, conversation: conversation, m)
+            print("  ← \(m.failed ? "失败" : "完成")：\(m.summary)\(m.sensitive ? "（含源码）" : "")")
+        case .failed(let message): print("出错：" + message)
+        }
+    }
+    print(String(format: "用时 %.1f 秒", Date().timeIntervalSince(started)))
+}
+
 struct DayStatTotal {
     var equivalent = 0, lines = 0, commits = 0
     mutating func add(_ d: Equivalent.DayStat) { equivalent += d.equivalent; lines += d.lines; commits += d.commits }
@@ -106,6 +133,11 @@ do {
     case "dump": try dump()
     case "features": try features(args[1], args[2])
     case "days": try days(args[1], args[2])
+    case "ask":
+        let question = args.dropFirst().joined(separator: " ")
+        let done = DispatchSemaphore(value: 0)
+        Task { do { try await ask(question) } catch { print("出错：" + error.localizedDescription) }; done.signal() }
+        done.wait()
     case "releasenote":
         let store = try Store()
         if args.count > 2 && args[2] == "material" { print(try ReleaseNotes.material(store: store, id: args[1]).prefix(3000)) }

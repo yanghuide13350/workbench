@@ -220,5 +220,7 @@ enum Schema {
             branch_name TEXT NOT NULL, base_oid TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,
             PRIMARY KEY (requirement_id, project_id, branch_name));
         """)
+        // 助手：对话和操作记录
+        try AgentJournal.migrate(db)
     }
 }

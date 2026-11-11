@@ -1,16 +1,25 @@
 import Foundation
 
-/// AI 配置与调用。配置存在数据目录的 ai-settings.json（仅本人可读写），格式和旧版一致，两边共用。
-/// 只发送需求标题、说明、提交标题和正文、源码路径，不发送源码文件内容。
+/// AI 配置与调用。配置存在数据目录的 ai-settings.json（仅本人可读写）。
+/// 普通功能（起分支名、整理标题、发版说明）只发送需求标题、说明、提交信息和源码路径，不发送源码内容。
+/// 助手和普通功能共用接口地址和密钥，模型、思考强度分开配。
+/// 源码内容只发给「可信接口」：本机地址，或者用户在设置里手动标记过的那个域名；接口地址一换，标记自动失效。
 struct AIConfig: Codable, Equatable, Sendable {
     var protocolName: String = "anthropic"     // anthropic | openai
     var baseURL: String = ""
     var model: String = "deepseek-v4.1-flash"
     var apiKey: String = ""
     var thinkingMode: String = "disabled"      // disabled | low | default
+    /// 助手用的模型，留空就和普通功能用同一个。
+    var agentModel: String = ""
+    /// 助手的思考强度：low | medium | high
+    var agentThinking: String = "medium"
+    /// 标记为可信的接口域名（小写）。存的是域名而不是开关，换了接口地址就不再匹配。
+    var trustedHost: String = ""
 
     enum CodingKeys: String, CodingKey {
         case protocolName = "protocol", baseURL = "base_url", model, apiKey = "api_key", thinkingMode = "thinking_mode"
+        case agentModel = "agent_model", agentThinking = "agent_thinking", trustedHost = "trusted_host"
     }
 
     init() {}
@@ -21,7 +30,16 @@ struct AIConfig: Codable, Equatable, Sendable {
         model = (try? c.decode(String.self, forKey: .model)) ?? "deepseek-v4.1-flash"
         apiKey = (try? c.decode(String.self, forKey: .apiKey)) ?? ""
         thinkingMode = (try? c.decode(String.self, forKey: .thinkingMode)) ?? "disabled"
+        agentModel = (try? c.decode(String.self, forKey: .agentModel)) ?? ""
+        agentThinking = (try? c.decode(String.self, forKey: .agentThinking)) ?? "medium"
+        trustedHost = (try? c.decode(String.self, forKey: .trustedHost)) ?? ""
     }
+
+    var host: String { URL(string: baseURL.trimmingCharacters(in: .whitespaces))?.host?.lowercased() ?? "" }
+    var isLocal: Bool { ["localhost", "127.0.0.1", "::1"].contains(host) }
+    /// 能不能把源码内容发给这个接口。
+    var allowsSource: Bool { !host.isEmpty && (isLocal || host == trustedHost) }
+    var resolvedAgentModel: String { agentModel.isEmpty ? model : agentModel }
 
     var isReady: Bool { !baseURL.isEmpty && !apiKey.isEmpty && !model.isEmpty }
 
@@ -52,6 +70,8 @@ enum AI {
         guard url.scheme == "https" || (url.scheme == "http" && local) else { throw UserError("AI 接口要用 HTTPS，本机服务可以用 HTTP") }
         guard !config.model.isEmpty, config.model.count <= 160 else { throw UserError("填一下模型名称") }
         guard ["disabled", "low", "default"].contains(config.thinkingMode) else { throw UserError("思考模式不对") }
+        guard ["low", "medium", "high"].contains(config.agentThinking) else { throw UserError("助手的思考强度不对") }
+        guard config.agentModel.count <= 160 else { throw UserError("助手模型名称太长") }
     }
 
     /// 保存：密钥留空表示沿用原来的（同一个接口域名时）。原子写入，权限 600。
@@ -60,6 +80,10 @@ enum AI {
         config.baseURL = config.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         config.model = config.model.trimmingCharacters(in: .whitespacesAndNewlines)
         config.apiKey = config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        config.agentModel = config.agentModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        config.trustedHost = config.trustedHost.lowercased()
+        // 可信标记只认当时的域名：接口换了，标记作废，要重新确认
+        if config.trustedHost != config.host { config.trustedHost = "" }
         try validate(config)
         let old = load(store)
         if config.apiKey.isEmpty, URL(string: old.baseURL)?.host == URL(string: config.baseURL)?.host { config.apiKey = old.apiKey }
@@ -68,6 +92,19 @@ enum AI {
         FileManager.default.createFile(atPath: temp, contents: data, attributes: [.posixPermissions: 0o600])
         _ = try FileManager.default.replaceItemAt(URL(fileURLWithPath: target), withItemAt: URL(fileURLWithPath: temp))
         chmod(target, 0o600)
+    }
+
+    /// 请求头和认证：普通调用和助手的流式调用共用。
+    static func request(_ config: AIConfig) -> URLRequest {
+        var request = URLRequest(url: URL(string: config.endpoint)!)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer " + config.apiKey, forHTTPHeaderField: "Authorization")
+        if config.protocolName == "anthropic" {
+            request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+            request.setValue(config.apiKey, forHTTPHeaderField: "x-api-key")
+        }
+        return request
     }
 
     private static func send(_ request: URLRequest, timeout: TimeInterval) throws -> (Data, Int) {

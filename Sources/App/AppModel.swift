@@ -41,10 +41,13 @@ final class AppModel {
 
     private var scanTimer: Timer?
     private var completedSlots: Set<String> = []
+    let agent = AgentController()
 
     init() {
         do {
             store = try Store()
+            // 助手的对话记录过了保留期就删
+            if let store { AgentJournal.purge(store) }
         } catch {
             startupError = error.localizedDescription
         }
