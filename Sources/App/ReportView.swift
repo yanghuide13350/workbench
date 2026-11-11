@@ -41,23 +41,17 @@ struct ReportView: View {
                 .frame(width: 360)
                 .onChange(of: period) { _, _ in applyPeriod(); if period != .custom { Task { await generate() } } }
             HStack(spacing: 8) {
-                DatePicker("", selection: $start, displayedComponents: .date).labelsHidden().datePickerStyle(.stepperField)
-                Text("至").foregroundStyle(Theme.ink3)
-                DatePicker("", selection: $end, displayedComponents: .date).labelsHidden().datePickerStyle(.stepperField)
+                DateField(date: $start).frame(width: 200)
+                Text("至").font(.system(size: 14)).foregroundStyle(Theme.ink3).fixedSize()
+                DateField(date: $end).frame(width: 200)
             }
-            .padding(.horizontal, 10).frame(height: 38)
-            .background(Theme.sunk, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.rule))
             .onChange(of: start) { _, _ in period = matchingPeriod() }
             .onChange(of: end) { _, _ in period = matchingPeriod() }
             Text("\((Clock.daysBetween(Clock.dayKey(start), Clock.dayKey(end)) ?? 0) + 1) 天")
-                .font(.system(size: 13)).foregroundStyle(Theme.ink3)
-            Spacer()
-            Picker("", selection: $projectId) {
-                Text("全部项目").tag(0)
-                ForEach(model.projects) { Text($0.name).tag($0.id) }
-            }
-            .labelsHidden().buttonStyle(.borderless).frame(width: 170, alignment: .leading).controlBox()
+                .font(.system(size: 13)).foregroundStyle(Theme.ink3).fixedSize()
+            Spacer(minLength: 8)
+            SelectField(options: [(0, "全部项目")] + model.projects.map { ($0.id, $0.name) }, selection: $projectId)
+            .frame(width: 200)
             .onChange(of: projectId) { _, _ in Task { await generate() } }
         }
         .card(padding: 16)
@@ -75,7 +69,7 @@ struct ReportView: View {
                     if !report.aiError.isEmpty {
                         Label(report.aiError, systemImage: "exclamationmark.triangle.fill").font(.system(size: 12)).foregroundStyle(Theme.amber).lineLimit(1)
                     } else if report.aiStatus == "success" {
-                        Label("AI 已整理标题，记得复核", systemImage: "sparkles").font(.system(size: 12)).foregroundStyle(Theme.moss)
+                        Label("AI 已整理，记得复核", systemImage: "sparkles").font(.system(size: 12)).foregroundStyle(Theme.moss)
                     }
                 } else {
                     Text(model.reportBusy == "generate" ? "正在读取 Git 提交…" : "选好时间范围后生成").font(.system(size: 13.5)).foregroundStyle(Theme.ink3)
@@ -84,11 +78,11 @@ struct ReportView: View {
                 Button { Task { await refine() } } label: {
                     HStack(spacing: 6) {
                         if model.reportBusy == "ai" { ProgressView().controlSize(.small) } else { Image(systemName: "sparkles") }
-                        Text("AI 整理标题")
+                        Text(model.reportBusy == "ai" ? "正在整理…" : (selected.isEmpty || selected.count == rows.count ? "AI 整理标题" : "AI 整理 \(selected.count) 项"))
                     }
                 }
-                .buttonStyle(SecondaryButtonStyle()).disabled(rows.isEmpty || !model.reportBusy.isEmpty)
-                .help("只整理没有关联需求、没填分支用途的行；发送提交标题、正文和源码路径，不发源码内容")
+                .buttonStyle(SecondaryButtonStyle()).disabled(selected.isEmpty || !model.reportBusy.isEmpty)
+                .help("把勾选的行整理成「【模块】做了什么」的标题，再提炼几条要点；有关联需求的以需求标题为准。只发提交说明和源码路径，不发源码内容")
                 Button { copy(selected) } label: { Label(selected.isEmpty ? "复制到 Excel" : "复制 \(selected.count) 项到 Excel", systemImage: "doc.on.doc") }
                     .buttonStyle(PrimaryButtonStyle()).disabled(selected.isEmpty)
             }
@@ -109,7 +103,9 @@ struct ReportView: View {
                         ForEach(rows) { row in
                             ReportRowView(row: row, selected: model.reportSelection.contains(row.id)) {
                                 if model.reportSelection.contains(row.id) { model.reportSelection.remove(row.id) } else { model.reportSelection.insert(row.id) }
-                            } open: { detail = row }
+                            } open: { detail = row } restore: {
+                                if let index = model.report?.rows.firstIndex(where: { $0.id == row.id }) { TaskReport.restore(&model.report!.rows[index]) }
+                            }
                             Divider().overlay(Theme.ruleSoft).padding(.leading, 56)
                         }
                     }
@@ -197,12 +193,14 @@ struct ReportView: View {
     private func refine() async {
         guard let store = model.store, let report = model.report else { return }
         model.reportBusy = "ai"
-        let refined = await Task.detached { TaskReport.refine(report, config: AI.load(store)) }.value
+        let ids = model.reportSelection
+        let refined = await Task.detached { TaskReport.refine(report, config: AI.load(store), ids: ids) }.value
         model.reportBusy = ""
         // 等待期间重新生成过就不覆盖
         guard model.report?.start == report.start, model.report?.end == report.end, model.report?.rows.count == report.rows.count else { return }
         model.report = refined
-        model.show(refined.aiStatus == "success" ? "标题整理好了，复核一下" : (refined.aiStatus == "skipped" ? "每行都有登记的标题，不用整理" : refined.aiError))
+        model.show(refined.aiStatus == "success" ? "整理好了，复核一下；不满意的行可以还原" : (refined.aiStatus == "skipped" ? "先勾选要整理的行" : refined.aiError),
+                   error: refined.aiStatus == "fallback")
     }
 
     private func copy(_ rows: [TaskReport.Row]) {
@@ -229,6 +227,7 @@ struct ReportRowView: View {
     let selected: Bool
     let toggle: () -> Void
     let open: () -> Void
+    var restore: () -> Void = {}
     @State private var hovering = false
 
     private var statusColor: (Color, Color) {
@@ -246,10 +245,26 @@ struct ReportRowView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(row.cells[1]).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.ink)
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                if !row.points.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(row.points, id: \.self) { point in
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Circle().fill(Theme.ink3).frame(width: 4, height: 4).alignmentGuide(.firstTextBaseline) { $0[.bottom] + 4 }
+                                Text(point)
+                            }
+                        }
+                    }
+                    .font(.system(size: 12.5)).foregroundStyle(Theme.ink2).textSelection(.enabled)
+                }
                 HStack(spacing: 6) {
                     Text(row.cells[0])
                     Text("·")
                     Text(row.titleSource).foregroundStyle(row.titleSource.contains("请复核") || row.titleSource.contains("待") ? Theme.amber : Theme.ink3)
+                    if !row.originalTitle.isEmpty {
+                        Text("·")
+                        Text("原标题：\(row.originalTitle)").lineLimit(1).truncationMode(.tail).help(row.originalTitle)
+                        Button("还原", action: restore).buttonStyle(.plain).foregroundStyle(Theme.accent)
+                    }
                 }
                 .font(.system(size: 12)).foregroundStyle(Theme.ink3).lineLimit(1)
             }

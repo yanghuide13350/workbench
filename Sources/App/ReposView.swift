@@ -130,14 +130,8 @@ struct ReposView: View {
                 .padding(.horizontal, 11).frame(height: 34)
                 .background(Theme.sheet, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.rule))
-                Picker("", selection: $projectId) {
-                    Text("全部项目").tag(0)
-                    ForEach(model.projects) { Text($0.name).tag($0.id) }
-                }
-                .labelsHidden().buttonStyle(.borderless).frame(width: 170, alignment: .leading)
-                .padding(.horizontal, 8).frame(height: 34)
-                .background(Theme.sheet, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.rule))
+                SelectField(options: [(0, "全部项目")] + model.projects.map { ($0.id, $0.name) }, selection: $projectId, height: 34, onSheet: true)
+                    .frame(width: 200)
                 if let category {
                     Text(category.hint).font(.system(size: 12)).foregroundStyle(Theme.ink3).lineLimit(1)
                 }
@@ -501,12 +495,23 @@ struct DeleteBranchesSheet: View {
                     Text(scope == .local ? "只删本机的分支，origin 上的不动。只有远端的分支会跳过。"
                                          : "同时删除 origin 上的同名分支。远端用提交租约删，服务器上的分支变了就拒绝。")
                         .font(.system(size: 12.5)).foregroundStyle(Theme.ink2).fixedSize(horizontal: false, vertical: true)
+                    let leftBehind = branches.filter { $0.localOid != nil && $0.remoteOid != nil }.count
+                    if scope == .local && leftBehind > 0 {
+                        Label("其中 \(leftBehind) 个 origin 上也有，只删本地的话，删完它们还会留在列表里，显示成「仅远端」。要一起删就选「本地和远端」",
+                              systemImage: "info.circle.fill")
+                            .font(.system(size: 12.5)).foregroundStyle(Theme.amber).fixedSize(horizontal: false, vertical: true)
+                    }
                     ScrollView {
                         VStack(alignment: .leading, spacing: 4) {
                             ForEach(branches) { branch in
                                 HStack {
                                     Text(branch.name).font(.system(size: 12.5, design: .monospaced)).lineLimit(1)
                                     Spacer()
+                                    if scope == .local && branch.localOid != nil && branch.remoteOid != nil {
+                                        Text("远端会留下").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.amber)
+                                    } else if scope == .local && branch.localOid == nil {
+                                        Text("只有远端，跳过").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.ink3)
+                                    }
                                     Text(branch.projectName).font(.system(size: 11.5)).foregroundStyle(Theme.ink3)
                                 }
                             }
@@ -532,6 +537,13 @@ struct DeleteBranchesSheet: View {
                                     Text(result.name).font(.system(size: 12.5, design: .monospaced))
                                     Text(result.message).font(.system(size: 12)).foregroundStyle(Theme.urgent)
                                 }
+                            }
+                            let kept = results.filter { $0.ok && $0.remoteLeft }
+                            if !kept.isEmpty {
+                                Text("这 \(kept.count) 个只删了本地，origin 上的同名分支还在，所以列表里还会看到它们（显示成「仅远端」）：")
+                                    .font(.system(size: 12.5)).foregroundStyle(Theme.ink2).fixedSize(horizontal: false, vertical: true)
+                                ForEach(kept, id: \.name) { Text($0.name).font(.system(size: 12.5, design: .monospaced)).foregroundStyle(Theme.amber) }
+                                Text("确定远端也不要了，勾上它们再删一次，选「本地和远端」。").font(.system(size: 12.5)).foregroundStyle(Theme.ink2)
                             }
                             if results.allSatisfy(\.ok) { Text("删错了可以在回收站里恢复。").font(.system(size: 12.5)).foregroundStyle(Theme.ink2) }
                         }

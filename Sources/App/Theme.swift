@@ -392,3 +392,83 @@ struct EmptyNote: View {
         .padding(.vertical, 28)
     }
 }
+
+// MARK: 选择框和日期框
+
+/// 下拉选择：整个框都能点（不是只有文字那一小块），右边一个上下箭头。
+struct SelectField<T: Hashable>: View {
+    let options: [(T, String)]
+    @Binding var selection: T
+    var height: CGFloat = 38
+    var mono = false
+    var onSheet = false
+    @State private var hovering = false
+
+    var body: some View {
+        let current = options.first { $0.0 == selection }?.1 ?? ""
+        Menu {
+            ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+                Button {
+                    selection = option.0
+                } label: {
+                    if option.0 == selection { Label(option.1, systemImage: "checkmark") } else { Text(option.1) }
+                }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Text(current)
+                    .font(mono ? .system(size: 13.5, design: .monospaced) : .system(size: 14))
+                    .foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.ink3)
+            }
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: height, maxHeight: height)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(onSheet ? Theme.sheet : (hovering ? Theme.sheet : Theme.sunk)))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(hovering ? Theme.ink3.opacity(0.45) : Theme.rule))
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .onHover { hovering = $0 }
+    }
+}
+
+/// 日期框：显示「2026-11-09 周一」，点开是日历，选好就收起。
+struct DateField: View {
+    @Binding var date: Date
+    var height: CGFloat = 38
+    var onSheet = false
+    @State private var open = false
+    @State private var hovering = false
+
+    var body: some View {
+        Button { open = true } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "calendar").font(.system(size: 13)).foregroundStyle(Theme.ink3)
+                Text(Self.label(date)).font(.system(size: 14).monospacedDigit()).foregroundStyle(Theme.ink).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: height, maxHeight: height)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(onSheet ? Theme.sheet : (hovering || open ? Theme.sheet : Theme.sunk)))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(open ? Theme.accent.opacity(0.55) : (hovering ? Theme.ink3.opacity(0.45) : Theme.rule), lineWidth: open ? 1.5 : 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            DatePicker("", selection: Binding(get: { date }, set: { date = $0; open = false }), displayedComponents: .date)
+                .datePickerStyle(.graphical).labelsHidden()
+                .frame(width: 236, height: 180)
+                .padding(12)
+        }
+    }
+
+    static func label(_ date: Date) -> String {
+        let key = Clock.dayKey(date)
+        return "\(key) \(Worklog.dayTitle(key).suffix(2))"
+    }
+}

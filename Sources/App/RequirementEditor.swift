@@ -72,20 +72,13 @@ struct RequirementEditor: View {
                     }
                     HStack(alignment: .top, spacing: 14) {
                         FormField("所属项目", hint: editing?.branchName.isEmpty == false ? "已经关联分支，不能换项目" : nil) {
-                            Picker("", selection: $projectId) {
-                                ForEach(model.projects) { Text($0.name).tag($0.id) }
-                            }
-                            .labelsHidden().buttonStyle(.borderless).frame(maxWidth: .infinity, alignment: .leading)
-                            .controlBox()
+                            SelectField(options: model.projects.map { ($0.id, $0.name) }, selection: $projectId)
                             .disabled(editing?.branchName.isEmpty == false)
                         }
                         FormField("计划上线") {
-                            DatePicker("", selection: $releaseDate, displayedComponents: .date)
-                                .labelsHidden().datePickerStyle(.stepperField)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .controlBox()
+                            DateField(date: $releaseDate)
                         }
-                        .frame(width: 160)
+                        .frame(width: 190)
                     }
                     FormField("说明和验收标准") {
                         TextField("", text: $description, prompt: Text("要解决什么问题？做完应该是什么样？").foregroundStyle(Theme.ink3), axis: .vertical)
@@ -134,19 +127,16 @@ struct RequirementEditor: View {
             case .new:
                 HStack(alignment: .top, spacing: 14) {
                     VStack(alignment: .leading, spacing: 7) {
-                        HStack {
-                            Text("分支名").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.ink2)
-                            Spacer()
-                            AIBranchButton(busy: aiBusy) { suggest() }
-                        }
-                        .frame(height: Theme.formLabelHeight)
-                        TextField("", text: $branchName, prompt: Text("比如 feature/export-excel").foregroundStyle(Theme.ink3)).fieldBox(mono: true)
+                        Text("分支名").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.ink2)
+                            .frame(height: Theme.formLabelHeight)
+                        TextField("", text: $branchName, prompt: Text("比如 feature/export-excel").foregroundStyle(Theme.ink3))
+                            .padding(.trailing, 30)
+                            .fieldBox(mono: true)
+                            .overlay(alignment: .trailing) { AIBranchButton(busy: aiBusy) { suggest() }.padding(.trailing, 6) }
                         if let aiNote { Text(aiNote).font(.system(size: 12)).foregroundStyle(aiNote.hasPrefix("AI") ? Theme.moss : Theme.urgent) }
                     }
                     FormField("从哪个分支建") {
-                        Picker("", selection: $baseBranch) { ForEach(branches, id: \.self) { Text($0).tag($0) } }
-                            .labelsHidden().buttonStyle(.borderless).frame(maxWidth: .infinity, alignment: .leading)
-                            .controlBox()
+                        SelectField(options: branches.map { ($0, $0) }, selection: $baseBranch, mono: true)
                     }
                     .frame(width: 170)
                 }
@@ -207,7 +197,7 @@ struct RequirementEditor: View {
                                      releaseDate: Clock.dayKey(releaseDate), startDate: editing?.startDate ?? "", branchExplanation: explanation)
         if editing == nil, linkMode == .existing, existingBranch.isEmpty { error = "选一个已有分支，或者改成先不关联"; return }
         if editing == nil, linkMode == .new, branchName.trimmingCharacters(in: .whitespaces).isEmpty {
-            error = "填个分支名，或者点「AI 起名」"; return
+            error = "填个分支名，或者点输入框右边的 ✦ 让 AI 起一个"; return
         }
         let link: BranchLink = editing != nil ? .none : {
             switch linkMode {
@@ -303,17 +293,15 @@ struct LinkBranchSheet: View {
                 Segmented(options: [(RequirementEditor.LinkMode.new, "建新分支"), (.existing, "用已有分支")], selection: $mode)
                 if mode == .new {
                     VStack(alignment: .leading, spacing: 7) {
-                        HStack {
-                            Text("分支名").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.ink2)
-                            Spacer()
-                            AIBranchButton(busy: aiBusy) { suggest() }
-                        }
-                        .frame(height: Theme.formLabelHeight)
-                        TextField("", text: $name, prompt: Text("比如 feature/export-excel").foregroundStyle(Theme.ink3)).fieldBox(mono: true)
+                        Text("分支名").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.ink2)
+                            .frame(height: Theme.formLabelHeight)
+                        TextField("", text: $name, prompt: Text("比如 feature/export-excel").foregroundStyle(Theme.ink3))
+                            .padding(.trailing, 30)
+                            .fieldBox(mono: true)
+                            .overlay(alignment: .trailing) { AIBranchButton(busy: aiBusy) { suggest() }.padding(.trailing, 6) }
                     }
                     FormField("从哪个分支建") {
-                        Picker("", selection: $base) { ForEach(branches, id: \.self) { Text($0).tag($0) } }
-                            .labelsHidden().buttonStyle(.borderless).frame(maxWidth: .infinity, alignment: .leading).controlBox()
+                        SelectField(options: branches.map { ($0, $0) }, selection: $base, mono: true)
                     }
                 } else {
                     BranchPicker(branches: branches.filter { !(model.project(requirement.projectId)?.mainlines.contains($0) ?? false) },
@@ -393,11 +381,9 @@ struct FixSheet: View {
                         TextField("", text: $title).fieldBox()
                     }
                     FormField("计划上线") {
-                        DatePicker("", selection: $releaseDate, displayedComponents: .date)
-                            .labelsHidden().datePickerStyle(.stepperField)
-                            .frame(maxWidth: .infinity, alignment: .leading).controlBox()
+                        DateField(date: $releaseDate)
                     }
-                    .frame(width: 160)
+                    .frame(width: 190)
                 }
                 FormField("分支") {
                     Text(parent.branchName).font(.system(size: 13, design: .monospaced)).foregroundStyle(Theme.ink2)
@@ -618,19 +604,24 @@ struct ReleaseNoteSheet: View {
     }
 }
 
-/// AI 起分支名的小按钮。
+/// AI 起分支名：输入框尾部的小图标按钮。
 struct AIBranchButton: View {
     let busy: Bool
     let action: () -> Void
+    @State private var hovering = false
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 5) {
-                if busy { ProgressView().controlSize(.mini) } else { Image(systemName: "sparkles") }
-                Text(busy ? "正在想…" : "AI 起名")
+            Group {
+                if busy { ProgressView().controlSize(.small) }
+                else { Image(systemName: "sparkles").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.accent) }
             }
+            .frame(width: 28, height: 28)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(hovering && !busy ? Theme.accent.opacity(0.08) : .clear))
+            .contentShape(Rectangle())
         }
-        .buttonStyle(QuietButtonStyle(color: Theme.accent))
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
         .disabled(busy)
-        .help("根据需求标题和说明，让 AI 拟一个英文分支名（只发标题和说明）")
+        .help(busy ? "正在想分支名…" : "AI 起名：根据需求标题和说明拟一个英文分支名（只发标题和说明）")
     }
 }

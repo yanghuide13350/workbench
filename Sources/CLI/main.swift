@@ -133,6 +133,17 @@ do {
     case "dump": try dump()
     case "features": try features(args[1], args[2])
     case "days": try days(args[1], args[2])
+    case "reportai":
+        // 用法：wbctl reportai 2026-11-09 2026-11-11  —— 生成报表并用 AI 整理，打印前后对比
+        let store = try Store()
+        let report = try TaskReport.generate(store: store, start: args[1], end: args[2])
+        let refined = TaskReport.refine(report, config: AI.load(store))
+        print("状态：\(refined.aiStatus) \(refined.aiError)")
+        for row in refined.rows {
+            print("\n[\(row.cells[0]) · \(row.cells[5])] \(row.cells[1])")
+            if !row.originalTitle.isEmpty { print("  原：\(row.originalTitle)") }
+            for point in row.points { print("  · \(point)") }
+        }
     case "ask":
         let question = args.dropFirst().joined(separator: " ")
         let done = DispatchSemaphore(value: 0)

@@ -171,6 +171,8 @@ enum Branches {
         let name: String
         let ok: Bool
         let message: String
+        /// 只删了本地，origin 上的同名分支还在。
+        var remoteLeft = false
     }
 
     /// 锁住所有工作区 HEAD，再按旧提交条件删本地引用：检查和删除之间有人 checkout 或提交都会失败。
@@ -256,6 +258,10 @@ enum Branches {
                 }
             }
             try record()
+            // 只删了本地、origin 上还有同名分支：说清楚，不然列表里又冒出一条会以为没删掉
+            if scope == .local, current.remoteOid != nil {
+                return DeleteOutcome(name: name, ok: true, message: "已删除本地；origin 上的同名分支还在，列表里会显示成「仅远端」", remoteLeft: true)
+            }
             return DeleteOutcome(name: name, ok: true, message: "已删除" + parts.joined(separator: "和"))
         } catch {
             return DeleteOutcome(name: name, ok: false, message: error.localizedDescription)
