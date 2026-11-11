@@ -104,7 +104,10 @@ struct ReportView: View {
                             ReportRowView(row: row, selected: model.reportSelection.contains(row.id)) {
                                 if model.reportSelection.contains(row.id) { model.reportSelection.remove(row.id) } else { model.reportSelection.insert(row.id) }
                             } open: { detail = row } restore: {
-                                if let index = model.report?.rows.firstIndex(where: { $0.id == row.id }) { TaskReport.restore(&model.report!.rows[index]) }
+                                guard let index = model.report?.rows.firstIndex(where: { $0.id == row.id }) else { return }
+                                let parts = TaskReport.restore(row)
+                                model.report!.rows.replaceSubrange(index...index, with: parts)
+                                if model.reportSelection.contains(row.id) { model.reportSelection.formUnion(parts.map(\.id)) }
                             }
                             Divider().overlay(Theme.ruleSoft).padding(.leading, 56)
                         }
@@ -199,6 +202,8 @@ struct ReportView: View {
         // 等待期间重新生成过就不覆盖
         guard model.report?.start == report.start, model.report?.end == report.end, model.report?.rows.count == report.rows.count else { return }
         model.report = refined
+        // 合并掉的行不再存在：勾选只保留还在的行
+        model.reportSelection.formIntersection(Set(refined.rows.map(\.id)))
         model.show(refined.aiStatus == "success" ? "整理好了，复核一下；不满意的行可以还原" : (refined.aiStatus == "skipped" ? "先勾选要整理的行" : refined.aiError),
                    error: refined.aiStatus == "fallback")
     }
@@ -262,8 +267,8 @@ struct ReportRowView: View {
                     Text(row.titleSource).foregroundStyle(row.titleSource.contains("请复核") || row.titleSource.contains("待") ? Theme.amber : Theme.ink3)
                     if !row.originalTitle.isEmpty {
                         Text("·")
-                        Text("原标题：\(row.originalTitle)").lineLimit(1).truncationMode(.tail).help(row.originalTitle)
-                        Button("还原", action: restore).buttonStyle(.plain).foregroundStyle(Theme.accent)
+                        Text((row.mergedFrom.isEmpty ? "原标题：" : "原来是：") + row.originalTitle).lineLimit(1).truncationMode(.tail).help(row.originalTitle)
+                        Button(row.mergedFrom.isEmpty ? "还原" : "拆开", action: restore).buttonStyle(.plain).foregroundStyle(Theme.accent)
                     }
                 }
                 .font(.system(size: 12)).foregroundStyle(Theme.ink3).lineLimit(1)

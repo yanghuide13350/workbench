@@ -471,5 +471,34 @@ check(suggestedIds == ["stalled-a", "notstarted-c", "unpushed", "cleanable"], "�
 check(suggested.first { $0.id == "unpushed" }?.title.hasPrefix("1 个分支") == true, "可清理的本地分支不算没推")
 check(suggested.first { $0.id == "cleanable" }?.action == .branches(.cleanable), "可清理跳到仓库页的可清理分类")
 
+// MARK: 报表 AI 合并
+
+func reportRow(_ id: Int, _ project: String, _ title: String, _ status: String, _ start: String, _ end: String, _ branch: String) -> TaskReport.Row {
+    TaskReport.Row(id: id, projectId: id, cells: [project, title, "测试员", start, end, status, branch, ""], titleSource: "关联需求",
+                   evidence: "e\(id)", commits: [TaskReport.Commit(sha: "s\(id)", date: start, subject: title, body: "", files: [], sourceFiles: [])],
+                   candidateBranches: [branch], attributionPending: false)
+}
+let reportRows = [reportRow(0, "前端", "打包优化", "已上线", "2026-11-02", "2026-11-03", "chore/a"),
+                  reportRow(1, "前端", "对账查询", "已上线", "2026-11-03", "2026-11-03", "feature/b"),
+                  reportRow(2, "后端", "构建提速", "测试中", "2026-11-04", "2026-11-06", "chore/c"),
+                  reportRow(3, "前端", "没被选中", "开发中", "2026-11-05", "2026-11-05", "feature/d")]
+let (mergedRows, mergedDone) = TaskReport.apply([
+    .init(ids: [0, 2], title: "【打包优化】按需引入组件并提速构建", points: ["要点"]),
+    .init(ids: [1, 0], title: "【对账管理】查询增加筛选", points: []),          // 0 已经用过，只算 1
+    .init(ids: [3], title: "【不该动】没选中", points: []),
+], to: reportRows, candidates: [0, 1, 2])
+check(mergedDone == 3 && mergedRows.map(\.id) == [0, 1, 3], "合并后剩 3 行，按原位置排：\(mergedRows.map(\.id))")
+let packed = mergedRows[0]
+check(packed.cells[0] == "前端/后端" && packed.cells[3] == "2026-11-02" && packed.cells[4] == "2026-11-06", "项目用 / 拼，起止取最早最晚：\(packed.cells)")
+check(packed.cells[5] == "测试中" && packed.cells[6] == "chore/a、chore/c" && packed.commits.count == 2, "状态取靠前的阶段，分支和提交合在一起")
+check(packed.titleSource.contains("合并 2 行") && packed.mergedFrom.count == 2, "记下了原来的两行")
+check(mergedRows[2].cells[1] == "没被选中", "没选中的行不动")
+let split = TaskReport.restore(packed)
+check(split.map(\.id) == [0, 2] && split[1].cells[0] == "后端" && split[0].cells[1] == "打包优化", "拆开还原成原来的两行")
+let single = TaskReport.restore(mergedRows[1])
+check(single.count == 1 && single[0].cells[1] == "对账查询" && single[0].titleSource == "关联需求", "单行还原原标题和来源")
+let (badRows, badDone) = TaskReport.apply([.init(ids: [1], title: "没有模块括号", points: [])], to: reportRows, candidates: [1])
+check(badDone == 0 && badRows[1].cells[1] == "对账查询", "标题不合格就不改")
+
 print(failures == 0 ? "全部通过：\(passed) 项" : "失败 \(failures) 项，通过 \(passed) 项")
 exit(failures == 0 ? 0 : 1)
