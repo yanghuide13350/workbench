@@ -46,7 +46,7 @@ struct RequirementEditor: View {
 
     @State private var title = ""
     @State private var projectId = 0
-    @State private var releaseDate = Clock.date(fromKey: Clock.addDays(Clock.dayKey(), 7)) ?? Date()
+    @State private var releaseDate = WorkCalendar.suggestedRelease(afterDays: 7)
     @State private var description = ""
     @State private var explanation = ""
     @State private var linkMode = LinkMode.new
@@ -71,12 +71,12 @@ struct RequirementEditor: View {
                         TextField("", text: $title, prompt: Text("例如：文件批量导出").foregroundStyle(Theme.ink3)).fieldBox()
                     }
                     HStack(alignment: .top, spacing: 14) {
-                        FormField("所属项目", hint: editing?.branchName.isEmpty == false ? "已经关联分支，不能换项目" : nil) {
-                            SelectField(options: model.projects.map { ($0.id, $0.name) }, selection: $projectId)
+                        FormField("所属项目（必填）", hint: editing?.branchName.isEmpty == false ? "已经关联分支，不能换项目" : nil) {
+                            SelectField(options: model.projects.map { ($0.id, $0.name) }, selection: $projectId, placeholder: "请选择所属项目")
                             .disabled(editing?.branchName.isEmpty == false)
                         }
                         FormField("计划上线") {
-                            DateField(date: $releaseDate)
+                            DateField(date: $releaseDate, releaseOnly: true)
                         }
                         .frame(width: 190)
                     }
@@ -84,14 +84,14 @@ struct RequirementEditor: View {
                         TextField("", text: $description, prompt: Text("要解决什么问题？做完应该是什么样？").foregroundStyle(Theme.ink3), axis: .vertical)
                             .lineLimit(3...8).fieldBox()
                     }
-                    if editing == nil { branchSection }
+                    if editing == nil && projectId != 0 { branchSection }
                     FormField("分支说明", hint: "选填，写这个分支具体做哪些事，发版说明会用到") {
                         TextField("", text: $explanation, axis: .vertical).lineLimit(1...4).fieldBox()
                     }
                 }
                 .padding(24)
             }
-            .frame(height: editing == nil ? 520 : 400)
+            .frame(height: editing == nil && projectId != 0 ? 520 : 400)
         } footer: {
             if let error {
                 Label(error, systemImage: "exclamationmark.circle.fill")
@@ -99,6 +99,7 @@ struct RequirementEditor: View {
             }
             Spacer()
             Button("取消") { dismiss() }.buttonStyle(SecondaryButtonStyle(large: true)).keyboardShortcut(.cancelAction)
+                .disabled(saving)
             Button {
                 save()
             } label: {
@@ -173,17 +174,16 @@ struct RequirementEditor: View {
         if let r = editing {
             title = r.title; projectId = r.projectId; description = r.description; explanation = r.branchExplanation
             releaseDate = Clock.date(fromKey: r.releaseDate) ?? releaseDate
-        } else {
-            projectId = model.projects.first?.id ?? 0
         }
-        loadBranches()
     }
 
     private func loadBranches() {
         guard editing == nil, let store = model.store, let project = model.project(projectId) else { return }
+        branches = []; baseBranch = ""; existingBranch = ""
         loadingBranches = true
         Task {
             let names = await Task.detached { (try? store.branchNames(project)) ?? [] }.value
+            guard projectId == project.id else { return }
             branches = names
             baseBranch = names.contains(project.baseBranch) ? project.baseBranch : (names.first ?? "")
             existingBranch = ""
@@ -192,7 +192,7 @@ struct RequirementEditor: View {
     }
 
     private func save() {
-        guard let store = model.store else { return }
+        guard !saving, let store = model.store else { return }
         let draft = RequirementDraft(id: editing?.id, projectId: projectId, title: title, description: description,
                                      releaseDate: Clock.dayKey(releaseDate), startDate: editing?.startDate ?? "", branchExplanation: explanation)
         if editing == nil, linkMode == .existing, existingBranch.isEmpty { error = "选一个已有分支，或者改成先不关联"; return }
@@ -209,7 +209,6 @@ struct RequirementEditor: View {
         saving = true; error = nil
         Task {
             let result = await Task.detached { Result { try store.saveRequirement(draft, link: link) } }.value
-            saving = false
             switch result {
             case .success(let saved):
                 model.selectedRequirementId = saved.id
@@ -218,6 +217,7 @@ struct RequirementEditor: View {
                 await model.reloadRequirements()
                 dismiss()
             case .failure(let failure):
+                saving = false
                 error = failure.localizedDescription
             }
         }
@@ -364,7 +364,7 @@ struct FixSheet: View {
     @Environment(\.dismiss) private var dismiss
     let parent: Requirement
     @State private var title = ""
-    @State private var releaseDate = Clock.date(fromKey: Clock.addDays(Clock.dayKey(), 3)) ?? Date()
+    @State private var releaseDate = WorkCalendar.suggestedRelease(afterDays: 3)
     @State private var switchAfter = true
     @State private var saving = false
     @State private var error: String?
@@ -381,7 +381,7 @@ struct FixSheet: View {
                         TextField("", text: $title).fieldBox()
                     }
                     FormField("计划上线") {
-                        DateField(date: $releaseDate)
+                        DateField(date: $releaseDate, releaseOnly: true)
                     }
                     .frame(width: 190)
                 }
@@ -508,98 +508,97 @@ struct ReleaseNoteSheet: View {
     @State private var error: String?
     @State private var generating = false
     @State private var aiReady = false
-    @State private var source = "按需求标题生成"
+    @State private var edition = ReleaseNotes.Edition.brief
+
+    private var savedText: String { edition == .brief ? note?.content ?? "" : note?.detail ?? "" }
 
     var body: some View {
-        DialogFrame(symbol: "doc.text.fill", title: "发版说明",
-                    subtitle: note.map { "\($0.projectName) · 仓库 \($0.repositoryName) · \($0.branchName)" },
+        DialogFrame(symbol: "doc.text.fill", title: "上线说明",
+                    subtitle: note.map { "\($0.projectName) · \($0.branchName)" },
                     tint: Theme.moss, soft: Theme.mossSoft, width: 580) {
             VStack(alignment: .leading, spacing: 10) {
+                Picker("版本", selection: Binding(get: { edition }, set: { next in
+                    guard next != edition, persist() else { return }
+                    edition = next
+                    content = savedText
+                    if content.isEmpty && aiReady { generate() }
+                })) {
+                    ForEach(ReleaseNotes.Edition.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented).labelsHidden().disabled(generating)
+                if note?.fallback == true {
+                    Label("本说明依据需求和变更记录整理，未使用源码差异。", systemImage: "info.circle")
+                        .font(.caption).foregroundStyle(Theme.amber)
+                }
                 ZStack {
                     TextEditor(text: $content)
-                        .font(.system(size: 14)).lineSpacing(5)
-                        .scrollContentBackground(.hidden)
-                        .scrollIndicators(.never)
-                        .padding(12)
-                        .disabled(generating)
-                        .opacity(generating ? 0.35 : 1)
+                        .font(.system(size: 14)).lineSpacing(5).scrollContentBackground(.hidden)
+                        .padding(12).disabled(generating)
                     if generating {
-                        VStack(spacing: 10) {
-                            ProgressView().controlSize(.small)
-                            Text("AI 正在对比生产分支和需求分支的代码…")
-                                .font(.system(size: 13)).foregroundStyle(Theme.ink2)
-                        }
+                        ProgressView("正在整理上线说明…").controlSize(.small)
+                            .padding(12).background(Theme.sheet, in: RoundedRectangle(cornerRadius: 10))
                     }
                 }
-                .frame(height: 260)
-                .background(Theme.sunk, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.rule))
-                Text("\(source)，可以直接改，改动会自动保存。复制时会带上仓库名。")
-                    .font(.system(size: 12)).foregroundStyle(Theme.ink3)
-                if let error { Text(error).font(.system(size: 12.5)).foregroundStyle(Theme.urgent).fixedSize(horizontal: false, vertical: true) }
-            }
-            .padding(24)
+                .frame(height: 260).background(Theme.sunk, in: RoundedRectangle(cornerRadius: 10))
+                Text(aiReady ? "正文可直接修改，保存后保留 14 天。" : "可手动填写正文；在设置中配置 AI 后可自动生成。")
+                    .font(.caption).foregroundStyle(Theme.ink3)
+                if let error { Text(error).font(.caption).foregroundStyle(Theme.urgent) }
+            }.padding(24)
         } footer: {
             Button {
-                persist()
-                let text = (note.map { "仓库：\($0.repositoryName)\n" } ?? "") + content
-                NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
-                model.show("发版说明已复制")
+                guard persist() else { return }
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(content, forType: .string)
+                model.show("上线说明已复制")
             } label: { Label("复制", systemImage: "doc.on.doc") }
-                .buttonStyle(PrimaryButtonStyle(large: true))
-                .disabled(generating || content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            Button { generate() } label: {
-                Label(source.hasPrefix("AI") ? "重新生成" : "AI 生成", systemImage: "sparkles")
-            }
-            .buttonStyle(SecondaryButtonStyle(large: true))
-            .disabled(generating || !aiReady)
-            .help(aiReady ? "把需求、提交说明和代码差异发给设置里配置的 AI，写一份给产品看的说明" : "先在设置里配好 AI")
+                .buttonStyle(PrimaryButtonStyle(large: true)).disabled(generating || content.isEmpty)
+            Button(content.isEmpty ? "AI 生成" : "AI 重新生成") { generate() }
+                .buttonStyle(SecondaryButtonStyle(large: true)).disabled(generating || !aiReady)
             Spacer()
-            Button("完成") { persist(); dismiss() }.buttonStyle(SecondaryButtonStyle(large: true)).keyboardShortcut(.cancelAction)
+            Button("完成") { if persist() { dismiss() } }
+                .buttonStyle(SecondaryButtonStyle(large: true)).keyboardShortcut(.cancelAction)
         }
-        .task {
-            load()
-            aiReady = model.store.map { AI.load($0).isReady } ?? false
-            // 刚生成、还没人改过的才自动让 AI 写，免得覆盖手改的内容
-            if aiReady, note?.revision == 0 { generate() }
+        .task(id: noteId) {
+            guard let store = model.store else { return }
+            do {
+                try reload(store)
+                content = savedText
+                aiReady = AI.load(store).isReady
+                if aiReady && (content.isEmpty || note?.revision == 0) { generate() }
+            } catch { self.error = error.localizedDescription }
         }
-        .onDisappear { persist() }
+        .onDisappear { _ = persist() }
     }
 
-    private func load() {
-        guard let store = model.store else { return }
-        note = (try? ReleaseNotes.notes(store: store))?.first { $0.id == noteId }
-        content = note?.content ?? ""
-        if (note?.revision ?? 0) > 0 { source = "上次保存的内容" }
+    private func reload(_ store: Store) throws {
+        guard let latest = try ReleaseNotes.notes(store: store, id: noteId).first else {
+            throw UserError("上线说明已过期，请重新打开")
+        }
+        note = latest
     }
 
-    /// 内容有变化就存，没变化或空的不动。
-    private func persist() {
-        guard let store = model.store, let note, !generating else { return }
-        let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, text != note.content.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+    private func persist() -> Bool {
+        guard let store = model.store, let note, !generating else { return true }
+        guard content != savedText else { return true }
         do {
-            try ReleaseNotes.save(store: store, id: note.id, revision: note.revision, content: content)
-            self.note = (try? ReleaseNotes.notes(store: store))?.first { $0.id == noteId }
-        } catch { self.error = error.localizedDescription }
+            try ReleaseNotes.save(store: store, id: noteId, revision: note.revision, content: content, edition: edition)
+            try reload(store)
+            content = savedText
+            return true
+        } catch { self.error = error.localizedDescription; return false }
     }
 
     private func generate() {
-        guard let store = model.store else { return }
-        persist()
-        generating = true; error = nil
-        let id = noteId
+        guard let store = model.store, !generating, persist() else { return }
+        generating = true
+        error = nil
+        let id = noteId, version = edition
         Task {
-            let result = await Task.detached { Result { try ReleaseNotes.generate(store: store, id: id) } }.value
-            generating = false
-            switch result {
-            case .success(let text):
-                note = (try? ReleaseNotes.notes(store: store))?.first { $0.id == noteId }
-                content = text
-                source = "AI 根据代码差异写的"
-            case .failure(let failure):
-                error = "AI 没写成：\(failure.localizedDescription)"
-            }
+            defer { generating = false }
+            do {
+                _ = try await Task.detached { try ReleaseNotes.generate(store: store, id: id, edition: version) }.value
+                try reload(store)
+                content = savedText
+            } catch { self.error = error.localizedDescription }
         }
     }
 }

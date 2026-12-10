@@ -399,13 +399,14 @@ struct EmptyNote: View {
 struct SelectField<T: Hashable>: View {
     let options: [(T, String)]
     @Binding var selection: T
+    var placeholder = ""
     var height: CGFloat = 38
     var mono = false
     var onSheet = false
     @State private var hovering = false
 
     var body: some View {
-        let current = options.first { $0.0 == selection }?.1 ?? ""
+        let current = options.first { $0.0 == selection }?.1 ?? placeholder
         Menu {
             ForEach(Array(options.enumerated()), id: \.offset) { _, option in
                 Button {
@@ -438,6 +439,7 @@ struct SelectField<T: Hashable>: View {
 /// 日期框：显示「2026-11-09 周一」，点开是日历，选好就收起。
 struct DateField: View {
     @Binding var date: Date
+    var releaseOnly = false
     var height: CGFloat = 38
     var onSheet = false
     @State private var open = false
@@ -460,15 +462,73 @@ struct DateField: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .popover(isPresented: $open, arrowEdge: .bottom) {
-            DatePicker("", selection: Binding(get: { date }, set: { date = $0; open = false }), displayedComponents: .date)
-                .datePickerStyle(.graphical).labelsHidden()
-                .frame(width: 236, height: 180)
-                .padding(12)
+            if releaseOnly {
+                ReleaseCalendar(date: date) { date = $0; open = false }.padding(12)
+            } else {
+                DatePicker("", selection: Binding(get: { date }, set: { date = $0; open = false }), displayedComponents: .date)
+                    .datePickerStyle(.graphical).labelsHidden()
+                    .frame(width: 236, height: 180)
+                    .padding(12)
+            }
         }
     }
 
     static func label(_ date: Date) -> String {
         let key = Clock.dayKey(date)
         return "\(key) \(Worklog.dayTitle(key).suffix(2))"
+    }
+}
+
+struct ReleaseCalendar: View {
+    let date: Date
+    let select: (Date) -> Void
+    @State private var month: Date
+    private let calendar = Clock.calendar
+
+    init(date: Date, select: @escaping (Date) -> Void) {
+        self.date = date
+        self.select = select
+        _month = State(initialValue: Clock.calendar.dateInterval(of: .month, for: date)!.start)
+    }
+
+    var body: some View {
+        let count = calendar.range(of: .day, in: .month, for: month)!.count
+        let offset = (calendar.component(.weekday, from: month) + 5) % 7
+        VStack(spacing: 8) {
+            HStack {
+                monthButton(-1, "chevron.left", "上个月")
+                Spacer()
+                Text("\(String(calendar.component(.year, from: month)))年\(calendar.component(.month, from: month))月")
+                Spacer()
+                monthButton(1, "chevron.right", "下个月")
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 7), spacing: 3) {
+                ForEach(["一", "二", "三", "四", "五", "六", "日"], id: \.self) { Text($0).foregroundStyle(.secondary) }
+                ForEach(0..<offset, id: \.self) { _ in Color.clear.frame(height: 24) }
+                ForEach(1...count, id: \.self) { number in
+                    let day = calendar.date(byAdding: .day, value: number - 1, to: month)!
+                    let allowed = WorkCalendar.canRelease(on: day)
+                    let selected = allowed && calendar.isDate(day, inSameDayAs: date)
+                    Button { select(day) } label: {
+                        Text("\(number)").frame(maxWidth: .infinity, minHeight: 24)
+                            .foregroundStyle(selected ? .white : allowed ? Theme.ink : Theme.ink3.opacity(0.5))
+                            .background(selected ? Theme.accent : .clear, in: RoundedRectangle(cornerRadius: 5))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).disabled(!allowed)
+                    .accessibilityLabel(DateField.label(day))
+                }
+            }
+            Text("周六、周日和节假日不可选").font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(width: 236)
+        .onChange(of: date) { _, new in month = calendar.dateInterval(of: .month, for: new)!.start }
+    }
+
+    private func monthButton(_ delta: Int, _ icon: String, _ label: String) -> some View {
+        Button { month = calendar.date(byAdding: .month, value: delta, to: month)! } label: {
+            Image(systemName: icon)
+        }
+        .accessibilityLabel(label)
     }
 }

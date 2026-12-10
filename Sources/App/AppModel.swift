@@ -51,7 +51,7 @@ final class AppModel {
         do {
             store = try Store()
             // 助手的对话记录过了保留期就删
-            if let store { AgentJournal.purge(store) }
+            if let store { AgentJournal.purge(store); try? ReleaseNotes.pruneExpired(store: store) }
         } catch {
             startupError = error.localizedDescription
         }
@@ -77,14 +77,22 @@ final class AppModel {
 
     // MARK: 刷新
 
+    private var requirementRead = 0
+    var refreshingRequirementBoard = false
+
     func refresh() async {
         guard let store, !refreshing else { return }
         refreshing = true
+        requirementRead += 1
+        let read = requirementRead
         // 后台扫描时别被系统的 App Nap 降速
         let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated], reason: "扫描本机仓库")
         defer { refreshing = false; ProcessInfo.processInfo.endActivity(activity) }
         let result = await Task.detached(priority: .userInitiated) { () -> Result<Snapshot, Error> in
-            Result { try Snapshot.load(store) }
+            Result {
+                try? ReleaseNotes.pruneExpired(store: store)
+                return try Snapshot.load(store)
+            }
         }.value
         switch result {
         case .success(let snapshot):
@@ -93,7 +101,7 @@ final class AppModel {
             projects = snapshot.projects
             summary = snapshot.summary
             month = snapshot.month
-            requirements = snapshot.requirements
+            if read == requirementRead { requirements = snapshot.requirements }
             refreshError = (snapshot.summary.errors + snapshot.month.errors).first
             lastRefresh = Date()
             rebuildToday()
@@ -136,24 +144,45 @@ final class AppModel {
     }
 
     /// 只重算需求（改期、关闭之后），不重跑当量。
-    func reloadRequirements() async {
+    func reloadRequirements(notify: Bool = false) async {
         guard let store else { return }
+        requirementRead += 1
+        let read = requirementRead
         let projects = self.projects
         let result = await Task.detached { Result { try store.requirements(projects: projects) } }.value
-        if case .success(let items) = result { requirements = items; rebuildToday() }
+        guard read == requirementRead else { return }
+        switch result {
+        case .success(let items):
+            requirements = items
+            rebuildToday()
+            if notify { show("需求状态已刷新") }
+        case .failure(let error):
+            if notify { show(error.localizedDescription, error: true) }
+        }
+    }
+
+    func refreshRequirementBoard() async {
+        guard !refreshingRequirementBoard, !refreshing, store != nil else { return }
+        refreshingRequirementBoard = true
+        defer { refreshingRequirementBoard = false }
+        await reloadRequirements(notify: true)
+        await refreshHeads()
     }
 
     // MARK: 操作
 
-    func perform(_ label: String, _ action: @escaping @Sendable (Store) throws -> Void) async {
-        guard let store else { return }
+    @discardableResult
+    func perform(_ label: String, _ action: @escaping @Sendable (Store) throws -> Void) async -> Bool {
+        guard let store else { return false }
         let result = await Task.detached { Result { try action(store) } }.value
         switch result {
         case .success:
             show(label)
             await reloadRequirements()
+            return true
         case .failure(let error):
             show(error.localizedDescription, error: true)
+            return false
         }
     }
 
@@ -167,7 +196,7 @@ final class AppModel {
 
     /// 挂在这个需求下面、还没结束的修复记录。
     func openFix(of requirement: Requirement) -> Requirement? {
-        requirements.first { $0.parentId == requirement.id && $0.isOpen }
+        requirement.followUpFixes(in: requirements).first(where: \.isOpen)
     }
     var switchPrompt: SwitchPrompt?
 
@@ -231,6 +260,12 @@ final class AppModel {
     var report: TaskReport.Report?
     var reportSelection: Set<Int> = []
     var reportBusy = ""
+    var reportPeriod = ReportView.Period.week
+    var reportStart = Equivalent.weekStart(Date())
+    var reportEnd = Date()
+    var reportProjectId = 0
+    var reportFilter: ReportView.Filter?
+    var reportOperation = UUID()
     var branches: [BranchInfo] = []
     var branchErrors: [String] = []
     var branchesLoading = false
@@ -274,6 +309,59 @@ final class AppModel {
 
     var pendingRelease: (requirement: Requirement, action: BranchAction)?
     var releasing = false
+    struct CancelChoice: Identifiable {
+        let requirement: Requirement
+        let project: Project
+        let branch: BranchInfo
+        var id: String { requirement.id }
+    }
+    var cancelChoice: CancelChoice?
+    private var preparingClose = false
+
+    func requestClose(_ requirement: Requirement, as state: ClosedState) async {
+        guard let store, !preparingClose else { return }
+        preparingClose = true
+        defer { preparingClose = false }
+        if state == .cancelled, !requirement.branchName.isEmpty, let project = project(requirement.projectId) {
+            do {
+                if let branch = try await Task.detached(operation: {
+                    try Branches.cancellationBranch(store: store, requirement: requirement, project: project)
+                }).value {
+                    cancelChoice = CancelChoice(requirement: requirement, project: project, branch: branch)
+                    return
+                }
+            } catch {
+                // 即使仓库离线，仍可取消需求；无法核实的分支留在原处。
+                let reason = error.localizedDescription
+                await perform("需求已取消；分支未处理：" + reason) { try $0.close(requirement, as: state) }
+                return
+            }
+        }
+        await perform("已标为" + state.rawValue) { try $0.close(requirement, as: state) }
+    }
+
+    func confirmCancel(_ choice: CancelChoice, scope: Branches.Scope?) async {
+        guard let store else { return }
+        do {
+            let result = try await Task.detached {
+                try store.close(choice.requirement, as: .cancelled)
+                return scope.map { Branches.deleteAfterCancellation(store: store, project: choice.project, branch: choice.branch,
+                                                                    scope: $0, requirementId: choice.id) }
+            }.value
+            await reloadRequirements()
+            if scope != nil { await loadBranches() }
+            show("需求已取消" + (result.map { "；" + $0.message } ?? ""), error: result?.ok == false)
+        } catch { show(error.localizedDescription, error: true) }
+        cancelChoice = nil
+    }
+
+    func openReleaseNote(for requirement: Requirement) async {
+        guard let store else { return }
+        do {
+            openReleaseNoteId = try await Task.detached { try ReleaseNotes.open(store: store, requirement: requirement) }.value
+        } catch { show(error.localizedDescription, error: true) }
+    }
+
     var openReleaseNoteId: String?
 
     func project(_ id: Int) -> Project? { projects.first { $0.id == id } }

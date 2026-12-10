@@ -128,7 +128,7 @@ enum Branches {
                 if checkedOut.contains(name) { return .inUse }
                 if openReqs[name] != nil { return .active }
                 // 上线没多久的先观察：线上有问题还要在原分支上继续修
-                if let at = shippedAt[name], String(at.prefix(10)) > watchFrom { return .watching }
+                if state.inProd == true, let at = shippedAt[name], String(at.prefix(10)) > watchFrom { return .watching }
                 if state.inProd == true { return .cleanable }
                 if let idle, idle >= 60 { return .orphan }
                 return .active
@@ -168,6 +168,8 @@ enum Branches {
     enum Scope: String, Sendable { case local, all }
 
     struct DeleteOutcome: Sendable {
+        let project: Project
+        var branchId: String { "\(project.id)\0\(name)" }
         let name: String
         let ok: Bool
         let message: String
@@ -214,15 +216,68 @@ enum Branches {
         return "\(branch.name) 现在归到「\(branch.category.rawValue)」了（\(branch.category.hint)），没删。列表已经按最新情况更新"
     }
 
+    static func shared(store: Store, requirementId: String, projectId: Int, name: String) throws -> Bool {
+        try store.db.query("""
+            SELECT 1 FROM requirements r WHERE r.deleted=0 AND r.id<>? AND r.closed_state=''
+            AND r.shipped_oid='' AND r.stage<>? AND ((r.project_id=? AND r.branch_name=?) OR EXISTS (
+                SELECT 1 FROM requirement_branches b WHERE b.requirement_id=r.id AND b.project_id=? AND b.branch_name=?))
+            LIMIT 1
+            """, [requirementId, Stage.shipped.rawValue, projectId, name, projectId, name]).first != nil
+    }
+
+    static func cancellationBranch(store: Store, requirement: Requirement, project: Project) throws -> BranchInfo? {
+        let name = requirement.branchName
+        guard !name.isEmpty, !(try shared(store: store, requirementId: requirement.id, projectId: project.id, name: name)) else { return nil }
+        let repo = try Git.checkedRepo(project.path)
+        if Git.run(repo, ["remote", "get-url", "origin"]).ok {
+            let ref = "refs/heads/" + name, tracking = "refs/remotes/origin/" + name
+            let lookup = Git.run(repo, ["ls-remote", "--heads", "origin", ref], timeout: 8)
+            if !lookup.ok {
+                // 离线时仍可选择已核实的本地分支；涉及远端的删除仍受 push 租约保护。
+                if let local = try scan(store: store, project: project).first(where: { $0.name == name && $0.localOid != nil }) { return local }
+                throw UserError("无法核实远端分支状态")
+            }
+            let live = lookup.output.split(whereSeparator: { $0.isWhitespace }).first.map(String.init)
+            let local = Git.run(repo, ["show-ref", "--verify", "--hash", tracking])
+            let tracked = local.ok ? local.output.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+            if live != tracked {
+                if live != nil { try Git.output(repo, ["fetch", "--no-tags", "origin", "+" + ref + ":" + tracking]) }
+                else if let tracked { try Git.output(repo, ["update-ref", "-d", tracking, tracked]) }
+            }
+        }
+        return try scan(store: store, project: project).first { $0.name == name }
+    }
+
     /// 删一个可清理的分支：删前重扫核对，先建恢复点；远端用提交租约删，服务器上变了就拒绝。
     static func delete(store: Store, project: Project, name: String, expectedLocal: String?, expectedRemote: String?, scope: Scope) -> DeleteOutcome {
+        return deleteChecked(store: store, project: project, name: name, expectedLocal: expectedLocal, expectedRemote: expectedRemote, scope: scope, cancelledId: nil)
+    }
+
+    static func deleteAfterCancellation(store: Store, project: Project, branch: BranchInfo, scope: Scope, requirementId: String) -> DeleteOutcome {
+        do {
+            // 保持独占关系直至删除完成，阻止其他连接在复查后重新关联。
+            return try store.db.transaction {
+                guard try store.db.query("SELECT 1 FROM requirements WHERE id=? AND project_id=? AND branch_name=? AND closed_state=? AND deleted=0",
+                                         [requirementId, project.id, branch.name, ClosedState.cancelled.rawValue]).first != nil,
+                      !(try shared(store: store, requirementId: requirementId, projectId: project.id, name: branch.name)) else {
+                    throw UserError("需求关联已变化或分支仍由其他需求使用")
+                }
+                return deleteChecked(store: store, project: project, name: branch.name, expectedLocal: branch.localOid,
+                                     expectedRemote: branch.remoteOid, scope: scope, cancelledId: requirementId)
+            }
+        } catch { return DeleteOutcome(project: project, name: branch.name, ok: false, message: error.localizedDescription) }
+    }
+
+    private static func deleteChecked(store: Store, project: Project, name: String, expectedLocal: String?, expectedRemote: String?,
+                                      scope: Scope, cancelledId: String?) -> DeleteOutcome {
         do {
             try ensureTable(store.db)
             let repo = try Git.checkedRepo(project.path)
             guard let current = try scan(store: store, project: project).first(where: { $0.name == name }) else {
                 throw UserError("分支已经不在了")
             }
-            guard current.category.deletable else { throw UserError(refusal(current, repo: repo)) }
+            let cancelledFeature = cancelledId != nil && [.active, .orphan].contains(current.category)
+            guard !current.checkedOut, (current.category.deletable && current.inProd == true) || cancelledFeature else { throw UserError(refusal(current, repo: repo)) }
             guard current.localOid == expectedLocal, current.remoteOid == expectedRemote else { throw UserError("分支有新提交，重新扫描后再删") }
             if scope == .local && current.localOid == nil { throw UserError("没有本地分支") }
             let stamp = Clock.stamp()
@@ -254,17 +309,17 @@ enum Branches {
                 do { try deleteLocalRef(repo, name: name, expected: localOid); parts.append("本地") }
                 catch {
                     if parts.isEmpty { discard() } else { try record() }
-                    return DeleteOutcome(name: name, ok: false, message: (parts.isEmpty ? "" : "远端已删，") + error.localizedDescription)
+                    return DeleteOutcome(project: project, name: name, ok: false, message: (parts.isEmpty ? "" : "远端已删，") + error.localizedDescription)
                 }
             }
             try record()
             // 只删了本地、origin 上还有同名分支：说清楚，不然列表里又冒出一条会以为没删掉
             if scope == .local, current.remoteOid != nil {
-                return DeleteOutcome(name: name, ok: true, message: "已删除本地；origin 上的同名分支还在，列表里会显示成「仅远端」", remoteLeft: true)
+                return DeleteOutcome(project: project, name: name, ok: true, message: "已删除本地；origin 上的同名分支还在，列表里会显示成「仅远端」", remoteLeft: true)
             }
-            return DeleteOutcome(name: name, ok: true, message: "已删除" + parts.joined(separator: "和"))
+            return DeleteOutcome(project: project, name: name, ok: true, message: "已删除" + parts.joined(separator: "和"))
         } catch {
-            return DeleteOutcome(name: name, ok: false, message: error.localizedDescription)
+            return DeleteOutcome(project: project, name: name, ok: false, message: error.localizedDescription)
         }
     }
 

@@ -117,11 +117,17 @@ final class Store: @unchecked Sendable {
         for index in items.indices where !items[index].isFix && items[index].reworkCommits > 0 {
             let parent = items[index]
             guard let tip = tips[index] else { continue }
-            let latest = items.filter { $0.parentId == parent.id && $0.isFix && !$0.shippedOid.isEmpty && $0.branchName == parent.branchName }
-                .max { $0.shippedAt < $1.shippedAt }
-            guard let latest, Git.isAncestor(tip.repo, latest.shippedOid, tip.oid) else { continue }
-            let count = Git.run(tip.repo, ["rev-list", "--count", latest.shippedOid + ".." + tip.oid]).output
-            items[index].reworkCommits = Int(count.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+            let releases = parent.followUpFixes(in: items).filter { !$0.shippedOid.isEmpty }
+            if releases.contains(where: { $0.shippedOid == tip.oid }) {
+                items[index].reworkCommits = 0
+                continue
+            }
+            for oid in Set(releases.map(\.shippedOid)) where Git.isAncestor(tip.repo, oid, tip.oid) {
+                let count = Git.run(tip.repo, ["rev-list", "--count", oid + ".." + tip.oid]).output
+                if let remaining = Int(count.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                    items[index].reworkCommits = min(items[index].reworkCommits, remaining)
+                }
+            }
         }
         // 能读到分支时把现查的阶段记下来，分支以后被清理也知道它最后到了哪一步。
         for item in items where item.presence == .present && item.closedState.isEmpty && item.stage.rawValue != item.storedStage {
@@ -169,7 +175,7 @@ final class Store: @unchecked Sendable {
         let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { throw UserError("填一下修复的标题") }
         guard title.count <= 120 else { throw UserError("标题不能超过 120 个字") }
-        guard Clock.date(fromKey: releaseDate) != nil, releaseDate.count == 10 else { throw UserError("上线日期格式不对") }
+        try WorkCalendar.validateRelease(releaseDate)
         let id = Store.newRequirementId(), stamp = Clock.stamp()
         try db.transaction {
             guard let row = try db.query("SELECT * FROM requirements WHERE id=? AND deleted=0", [parent.id]).first else { throw UserError("原需求不存在") }
@@ -198,7 +204,7 @@ final class Store: @unchecked Sendable {
     }
 
     func reschedule(_ requirement: Requirement, to date: String) throws {
-        guard Clock.date(fromKey: date) != nil else { throw UserError("日期格式不对") }
+        try WorkCalendar.validateRelease(date)
         try db.transaction {
             let rows = try db.query("SELECT release_date,start_date FROM requirements WHERE id=? AND deleted=0", [requirement.id])
             guard let row = rows.first else { throw UserError("需求不存在或已删除") }
@@ -215,6 +221,14 @@ final class Store: @unchecked Sendable {
     func close(_ requirement: Requirement, as state: ClosedState) throws {
         try db.transaction {
             let stamp = Clock.stamp()
+            if state == .cancelled {
+                guard try db.query("""
+                    SELECT 1 FROM requirements WHERE id=? AND project_id=? AND branch_name=? AND deleted=0
+                    AND closed_state='' AND shipped_oid='' AND stage<>?
+                    """, [requirement.id, requirement.projectId, requirement.branchName, Stage.shipped.rawValue]).first != nil else {
+                    throw UserError("需求状态或关联分支已变化，请刷新后再操作")
+                }
+            }
             try db.execute("UPDATE requirements SET closed_state=?,closed_at=?,updated_at=? WHERE id=? AND deleted=0",
                            [state.rawValue, stamp, stamp, requirement.id])
             try logEvent(requirement.id, "手动标为\(state.rawValue)（当时阶段：\(requirement.stage.rawValue)）", stamp)
@@ -224,6 +238,17 @@ final class Store: @unchecked Sendable {
     func reopen(_ requirement: Requirement) throws {
         try db.transaction {
             let stamp = Clock.stamp()
+            guard let row = try db.query("SELECT project_id,branch_name,stage,shipped_oid FROM requirements WHERE id=? AND deleted=0 AND closed_state<>''", [requirement.id]).first else {
+                throw UserError("需求状态已变化，请刷新")
+            }
+            if row.str("shipped_oid").isEmpty && row.str("stage") != Stage.shipped.rawValue {
+                let links = try db.query("SELECT project_id,branch_name FROM requirement_branches WHERE requirement_id=?", [requirement.id])
+                for link in [row] + links where !link.str("branch_name").isEmpty {
+                    if try Branches.shared(store: self, requirementId: requirement.id, projectId: link.int("project_id"), name: link.str("branch_name")) {
+                        throw UserError("分支 " + link.str("branch_name") + " 已关联其他进行中的需求，无法重新打开")
+                    }
+                }
+            }
             try db.execute("UPDATE requirements SET closed_state='',closed_at='',updated_at=? WHERE id=?", [stamp, requirement.id])
             try logEvent(requirement.id, "重新打开", stamp)
         }

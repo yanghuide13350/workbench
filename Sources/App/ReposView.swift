@@ -50,7 +50,7 @@ struct ReposView: View {
                 list
             }
             .padding(.horizontal, 32).padding(.top, 34)
-            .frame(minWidth: 620, maxWidth: .infinity)
+            .frame(minWidth: 620, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             if let id = detailId, let branch = model.branches.first(where: { $0.id == id }) {
                 BranchDetail(branch: branch) { detailId = nil }
                     .frame(width: 380)
@@ -532,9 +532,9 @@ struct DeleteBranchesSheet: View {
                         .font(.system(size: 15, weight: .semibold)).foregroundStyle(ok.count == results.count ? Theme.moss : Theme.amber)
                     ScrollView {
                         VStack(alignment: .leading, spacing: 6) {
-                            ForEach(results.filter { !$0.ok }, id: \.name) { result in
+                            ForEach(results.filter { !$0.ok }, id: \.branchId) { result in
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(result.name).font(.system(size: 12.5, design: .monospaced))
+                                    Text(result.project.name + " · " + result.name).font(.system(size: 12.5, design: .monospaced))
                                     Text(result.message).font(.system(size: 12)).foregroundStyle(Theme.urgent)
                                 }
                             }
@@ -542,7 +542,7 @@ struct DeleteBranchesSheet: View {
                             if !kept.isEmpty {
                                 Text("这 \(kept.count) 个只删了本地，origin 上的同名分支还在，所以列表里还会看到它们（显示成「仅远端」）：")
                                     .font(.system(size: 12.5)).foregroundStyle(Theme.ink2).fixedSize(horizontal: false, vertical: true)
-                                ForEach(kept, id: \.name) { Text($0.name).font(.system(size: 12.5, design: .monospaced)).foregroundStyle(Theme.amber) }
+                                ForEach(kept, id: \.branchId) { Text($0.project.name + " · " + $0.name).font(.system(size: 12.5, design: .monospaced)).foregroundStyle(Theme.amber) }
                                 Text("确定远端也不要了，勾上它们再删一次，选「本地和远端」。").font(.system(size: 12.5)).foregroundStyle(Theme.ink2)
                             }
                             if results.allSatisfy(\.ok) { Text("删错了可以在回收站里恢复。").font(.system(size: 12.5)).foregroundStyle(Theme.ink2) }
@@ -575,7 +575,7 @@ struct DeleteBranchesSheet: View {
         for branch in branches {
             guard let project = model.project(branch.projectId) else { continue }
             if scope == .local && branch.localOid == nil {
-                outcomes.append(.init(name: branch.name, ok: false, message: "只有远端分支，选了只删本地，跳过"))
+                outcomes.append(.init(project: project, name: branch.name, ok: false, message: "只有远端分支，选了只删本地，跳过"))
             } else {
                 let chosen = scope
                 outcomes.append(await Task.detached {
@@ -587,7 +587,7 @@ struct DeleteBranchesSheet: View {
         }
         results = outcomes
         running = false
-        finished(Set(branches.filter { b in outcomes.contains { $0.name == b.name && $0.ok } }.map(\.id)))
+        finished(Set(outcomes.filter(\.ok).map(\.branchId)))
         await model.loadBranches()
     }
 }

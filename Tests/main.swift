@@ -45,18 +45,30 @@ try store.setSetting("git_author", "测试员")
 let project = try store.projects()[0]
 func requirement(_ id: String) throws -> Requirement { try store.requirements(projects: store.projects()).first { $0.id == id }! }
 
+let validRelease = "2026-12-14"
+expectError("请选择所属项目") {
+    try store.saveRequirement(RequirementDraft(projectId: 0, title: "未选项目", releaseDate: validRelease))
+}
+for blocked in ["2026-12-12", "2026-12-13", "2026-10-10", "2027-01-01", "2027-02-08"] {
+    expectError("不能安排上线") {
+        try store.saveRequirement(RequirementDraft(projectId: project.id, title: "排期校验", releaseDate: blocked))
+    }
+}
+check(WorkCalendar.canRelease(on: Clock.date(fromKey: validRelease)!), "普通周一可上线")
+
 // 1. 新建需求并建分支
-let saved = try store.saveRequirement(RequirementDraft(projectId: project.id, title: "导出功能", releaseDate: Clock.addDays(Clock.dayKey(), 5)),
+let saved = try store.saveRequirement(RequirementDraft(projectId: project.id, title: "导出功能", releaseDate: Clock.dayKey(WorkCalendar.suggestedRelease(afterDays: 5))),
                                       link: .new(name: "feature/export", base: "test"))
 check(saved.warning == nil, "建分支不该有警告：\(saved.warning ?? "")")
 var req = try requirement(saved.id)
+expectError("不能安排上线") { try store.reschedule(req, to: "2026-12-12") }
 check(req.branchName == "feature/export", "需求关联到新分支")
 check(req.baseOid == sh(work, "rev-parse", "test"), "记下了基准提交")
 check(req.stage == .todo, "刚建的分支是待开发，实际 \(req.stage)")
 check(sh(work, "rev-parse", "--abbrev-ref", "HEAD") == "master", "建分支不切换工作区")
 expectError("已经有了") { try store.linkBranch(requirementId: saved.id, .new(name: "feature/export", base: "test"), replacing: "feature/export") }
 expectError("已经关联") { try store.linkBranch(requirementId: saved.id, .existing("dev")) }
-expectError("不合法") { _ = try store.saveRequirement(RequirementDraft(projectId: project.id, title: "x", releaseDate: Clock.dayKey()), link: .new(name: "bad name", base: "test")).warning.map { throw UserError($0) } }
+expectError("不合法") { _ = try store.saveRequirement(RequirementDraft(projectId: project.id, title: "x", releaseDate: Clock.dayKey(WorkCalendar.suggestedRelease(afterDays: 0))), link: .new(name: "bad name", base: "test")).warning.map { throw UserError($0) } }
 
 // 2. 写代码 → 开发中，可提测
 sh(work, "checkout", "feature/export"); commit("b.txt", "feature\n", "feat: 导出"); sh(work, "checkout", "master")
@@ -69,7 +81,10 @@ let tip = sh(work, "rev-parse", "feature/export")
 expectError("新提交") { _ = try Release.run(store: store, project: project, source: "feature/export", target: "dev", expectedOid: String(repeating: "a", count: 40)) }
 expectError("只能合进") { _ = try Release.run(store: store, project: project, source: "feature/export", target: "master", expectedOid: tip) }
 expectError("功能分支") { _ = try Release.run(store: store, project: project, source: "dev", target: "test", expectedOid: sh(work, "rev-parse", "dev")) }
-check(!FileManager.default.fileExists(atPath: work + "/.git/workbench-release.lock"), "失败后锁文件已清掉")
+let heldLock = open(work + "/.git/workbench-release.lock", O_CREAT | O_RDWR, 0o600)
+check(heldLock >= 0 && flock(heldLock, LOCK_EX | LOCK_NB) == 0, "测试进程持有发布锁")
+expectError("另一个上线操作") { _ = try Release.run(store: store, project: project, source: "feature/export", target: "dev", expectedOid: tip) }
+close(heldLock) // 文件仍在，描述符关闭后即可再次提测
 
 // 4. 提测：人正停在 dev 上，照样能提，推完把本地 dev 快进，文件跟着更新
 sh(work, "checkout", "dev")
@@ -94,13 +109,26 @@ check(shipped.stage == .shipped, "发布后是已上线")
 check(Git.isAncestor(work, tip, sh(origin, "rev-parse", "test")), "origin/test 里有功能提交")
 check(shipped.releaseNoteId != nil, "自动存了发版说明")
 let notes = try ReleaseNotes.notes(store: store)
-check(notes.first?.content == "1. 导出功能", "发版说明用需求标题，实际：\(notes.first?.content ?? "")")
+check(notes.first?.content == "", "首次生成前不把需求标题冒充最终交付")
 check(notes.first?.repositoryName == "origin", "仓库名取自 origin 地址")
 req = try requirement(saved.id)
 check(req.stage == .shipped, "需求已上线")
 if let note = notes.first {
     try ReleaseNotes.save(store: store, id: note.id, revision: note.revision, content: "1. 新增导出")
     expectError("刚被改过") { try ReleaseNotes.save(store: store, id: note.id, revision: note.revision, content: "旧版本覆盖") }
+}
+
+do {
+    var dated = req
+    dated.stage = .shipped
+    dated.releaseDate = "2026-12-10"
+    dated.shippedAt = "2026-12-08T09:30:00+08:00"
+    check(dated.shippedDay == "2026-12-08" && dated.effectiveReleaseDate == "2026-12-08", "已上线以真实上线日归档")
+    dated.stage = .testing
+    check(dated.shippedDay == nil && dated.effectiveReleaseDate == dated.releaseDate, "进行中按计划日显示")
+    dated.stage = .shipped
+    dated.shippedAt = ""
+    check(dated.shippedDay == nil && dated.effectiveReleaseDate == dated.releaseDate, "缺少上线时间的历史需求回退到计划日")
 }
 
 // 5.5 上线封存 + 修复记录：上线后在原分支上继续修，原需求不变成开发中、不算延期
@@ -112,15 +140,36 @@ req = try requirement(saved.id)
 check(req.stage == .shipped && req.actions.isEmpty, "原需求还是已上线，实际 \(req.stage)")
 check(req.reworkCommits == 1, "上线后多了 1 个提交：\(req.reworkCommits)")
 check(Today.items(requirements: [req], todayCommits: 0, worklogCopiedOn: "").contains { $0.kind == .rework }, "今天页提示记修复")
+do {
+    var history = req
+    let sealed = try history.commits(in: work)
+    check(sealed.map(\.hash) == [tip] && sealed.first?.subject == "feat: 导出", "封存时间线只显示基准到上线点的提交")
+    history.branchName = "feature/removed"
+    let removed = try history.commits(in: work)
+    check(removed.map(\.hash) == [tip], "原分支删除仍可读取封存历史")
+    history.shippedOid = ""
+    sh(work, "update-ref", "refs/remotes/origin/feature/removed", tip)
+    let remote = try history.commits(in: work)
+    check(remote.map(\.hash) == [tip], "本地分支缺失时读取 origin 跟踪分支")
+    sh(work, "update-ref", "refs/heads/feature/removed", fixTip)
+    let local = try history.commits(in: work)
+    check(local.map(\.hash) == [fixTip, tip], "本地分支优先且未封存时读取最新提交")
+    history.baseOid = ""
+    history.createdAt = Clock.stamp(Date().addingTimeInterval(86400))
+    let older = try history.commits(in: work)
+    check(older.isEmpty, "关联已有分支时排除需求创建以前的提交")
+    sh(work, "update-ref", "-d", "refs/heads/feature/removed")
+    sh(work, "update-ref", "-d", "refs/remotes/origin/feature/removed")
+}
 // 老数据没有封存字段：按工作台记过的发布提交补上
 try store.db.execute("UPDATE requirements SET shipped_oid='',shipped_at='' WHERE id=?", [saved.id])
 req = try requirement(saved.id)
 check(req.shippedOid == tip && req.stage == .shipped, "老数据按发布记录补封存：\(req.shippedOid.prefix(8)) \(req.stage)")
-let fixId = try store.createFix(of: req, title: "【修复】导出功能", releaseDate: Clock.addDays(Clock.dayKey(), 2))
+let fixId = try store.createFix(of: req, title: "【修复】导出功能", releaseDate: Clock.dayKey(WorkCalendar.suggestedRelease(afterDays: 2)))
 var fix = try requirement(fixId)
 check(fix.isFix && fix.parentId == saved.id && fix.baseOid == tip && fix.branchName == "feature/export", "修复记录挂在原需求下、从上线提交往后算")
 check(fix.stage == .developing && fix.actions == [.submit], "修复有新提交，是开发中、可提测：\(fix.stage)")
-expectError("没上线的记录") { try store.createFix(of: req, title: "再来一条", releaseDate: Clock.dayKey()) }
+expectError("没上线的记录") { try store.createFix(of: req, title: "再来一条", releaseDate: Clock.dayKey(WorkCalendar.suggestedRelease(afterDays: 0))) }
 let parentSubmitsBefore = try store.events(for: saved.id).filter { $0.summary.hasPrefix("提测到") }.count
 _ = try Release.run(store: store, project: project, source: "feature/export", target: "dev", expectedOid: fixTip)
 fix = try requirement(fixId)
@@ -137,9 +186,36 @@ check(!Today.items(requirements: [req, fix], todayCommits: 0, worklogCopiedOn: "
 let watching = try Branches.scan(store: store, project: try store.projects()[0]).first { $0.name == "feature/export" }?.category
 check(watching == .watching, "刚上线的分支是观察中")
 
+// 从已上线的修复继续修，原需求也要识别这笔修复的状态和上线点。
+sh(work, "checkout", "feature/export"); commit("b.txt", "second fix\n", "fix: 导出再修复"); sh(work, "checkout", "master")
+let secondFixTip = sh(work, "rev-parse", "feature/export")
+let unreleased = try Branches.scan(store: store, project: project).first { $0.name == "feature/export" }!
+check(!unreleased.category.deletable, "观察期间的新提交移出可清理范围")
+let denied = Branches.delete(store: store, project: project, name: unreleased.name, expectedLocal: unreleased.localOid, expectedRemote: unreleased.remoteOid, scope: .local)
+check(!denied.ok && sh(work, "rev-parse", unreleased.name) == secondFixTip, "删除时复核并保留未上线提交")
+let secondFixId = try store.createFix(of: fix, title: "导出再修复", releaseDate: Clock.dayKey(WorkCalendar.suggestedRelease(afterDays: 2)))
+var secondFix = try requirement(secondFixId)
+req = try requirement(saved.id)
+check(req.reworkCommits == 1 && secondFix.isOpen, "分支上有一笔正在处理的后续修复")
+check(!Today.items(requirements: [req, fix, secondFix], todayCommits: 0, worklogCopiedOn: "").contains { $0.kind == .rework }, "后续修复进行中时，首页不重复提示")
+try store.db.execute("CREATE TEMP TRIGGER reject_workflow BEFORE INSERT ON branch_workflow BEGIN SELECT RAISE(ABORT,'test'); END")
+let interruptedRecord = try Release.run(store: store, project: project, source: "feature/export", target: "dev", expectedOid: secondFixTip)
+try store.db.execute("DROP TRIGGER reject_workflow")
+check(interruptedRecord.warning.contains("本地发布记录写入失败") && interruptedRecord.mergedOid == sh(origin, "rev-parse", "dev"), "远端已推送、本地记账失败时明确提示")
+expectError("已经在 dev 里") { _ = try Release.run(store: store, project: project, source: "feature/export", target: "dev", expectedOid: secondFixTip) }
+_ = try Release.run(store: store, project: project, source: "feature/export", target: "test", expectedOid: secondFixTip)
+secondFix = try requirement(secondFixId)
+req = try requirement(saved.id)
+check(secondFix.shippedOid == secondFixTip && req.shippedOid == tip && req.reworkCommits == 0, "后续修复上线后，原需求保留上线点并忽略已上线的提交")
+check(!Today.items(requirements: [req, fix, secondFix], todayCommits: 0, worklogCopiedOn: "").contains { $0.kind == .rework }, "后续修复上线后，首页不再提示记修复")
+sh(work, "checkout", "feature/export"); commit("b.txt", "third fix\n", "fix: 导出新增修复"); sh(work, "checkout", "master")
+req = try requirement(saved.id)
+check(req.reworkCommits == 1 && Today.items(requirements: [req, fix, secondFix], todayCommits: 0, worklogCopiedOn: "").contains { $0.kind == .rework }, "后续修复上线后的新提交仍会提示")
+sh(work, "branch", "-f", "feature/export", secondFixTip)
+
 // 6. 冲突：两个分支改同一行，第二个提测时冲突，不推送、不留临时工作区
-let other = try store.saveRequirement(RequirementDraft(projectId: project.id, title: "冲突A", releaseDate: Clock.dayKey()), link: .new(name: "feature/a", base: "test"))
-let third = try store.saveRequirement(RequirementDraft(projectId: project.id, title: "冲突B", releaseDate: Clock.dayKey()), link: .new(name: "feature/b", base: "test"))
+let other = try store.saveRequirement(RequirementDraft(projectId: project.id, title: "冲突A", releaseDate: Clock.dayKey(WorkCalendar.suggestedRelease(afterDays: 0))), link: .new(name: "feature/a", base: "test"))
+let third = try store.saveRequirement(RequirementDraft(projectId: project.id, title: "冲突B", releaseDate: Clock.dayKey(WorkCalendar.suggestedRelease(afterDays: 0))), link: .new(name: "feature/b", base: "test"))
 sh(work, "checkout", "feature/a"); commit("c.txt", "A\n", "a"); sh(work, "checkout", "feature/b"); commit("c.txt", "B\n", "b"); sh(work, "checkout", "master")
 // 停在 dev 上、还有没提交的修改：远端照推，本地 dev 不动，提示 pull
 sh(work, "checkout", "dev")
@@ -162,14 +238,28 @@ sh(work, "checkout", "test"); commit("d.txt", "local\n", "local only"); sh(work,
 expectError("没推送的提交") { _ = try Release.run(store: store, project: project, source: "feature/a", target: "test", expectedOid: sh(work, "rev-parse", "feature/a")) }
 
 // 8. 关联已有分支、手动关闭
-let linked = try store.saveRequirement(RequirementDraft(projectId: project.id, title: "复用分支", releaseDate: Clock.dayKey()), link: .existing("feature/b"))
-check(linked.warning?.contains("进行中的需求") == true, "进行中需求占用的分支不能再关联：\(linked.warning ?? "无警告")")
+let existingDraft = RequirementDraft(projectId: project.id, title: "复用分支", releaseDate: Clock.dayKey(WorkCalendar.suggestedRelease(afterDays: 0)))
+let eventsBeforeConflict = try store.db.query("SELECT COUNT(*) AS total FROM requirement_events").first?.int("total")
+expectError("进行中的需求") {
+    try store.saveRequirement(existingDraft, link: .existing("feature/b"))
+}
+let failedDraftRows = try store.db.query("SELECT id FROM requirements WHERE title=?", [existingDraft.title])
+let eventsAfterConflict = try store.db.query("SELECT COUNT(*) AS total FROM requirement_events").first?.int("total")
+check(failedDraftRows.isEmpty && eventsAfterConflict == eventsBeforeConflict, "关联冲突时回滚需求与创建记录")
 try store.close(try requirement(third.id), as: .cancelled)
 let closedStage = try requirement(third.id).stage
 check(closedStage == .closed, "手动关闭生效")
-try store.linkBranch(requirementId: linked.id, .existing("feature/b"))
+let linked = try store.saveRequirement(existingDraft, link: .existing("feature/b"))
+expectError("其他进行中的需求") { try store.reopen(try requirement(third.id)) }
+let blockedReopen = try requirement(third.id)
+check(blockedReopen.stage == .closed, "重开冲突后保留关闭状态")
 let relinked = try requirement(linked.id).branchName
-check(relinked == "feature/b", "原需求关闭后分支可以再关联")
+check(linked.warning == nil && relinked == "feature/b", "原需求关闭后可以新建需求并关联该分支")
+expectError("进行中的需求") {
+    try store.saveRequirement(existingDraft, link: .existing("feature/b"))
+}
+let linkedRows = try store.db.query("SELECT id FROM requirements WHERE title=?", [existingDraft.title])
+check(linkedRows.map { $0.str("id") } == [linked.id], "重试新建只保留已关联的需求")
 
 // 8.5 切分支
 check(Checkout.currentBranch(work) == "master", "现在在 master 上")
@@ -485,7 +575,7 @@ let reportRows = [reportRow(0, "前端", "打包优化", "已上线", "2026-11-0
                   reportRow(2, "后端", "构建提速", "测试中", "2026-11-04", "2026-11-06", "chore/c"),
                   reportRow(3, "前端", "没被选中", "开发中", "2026-11-05", "2026-11-05", "feature/d")]
 let (mergedRows, mergedDone) = TaskReport.apply([
-    .init(ids: [0, 2], title: "【打包优化】按需引入组件并提速构建", points: ["要点"]),
+    .init(ids: [2, 0, 2], title: "【打包优化】按需引入组件并提速构建", points: ["要点"]),
     .init(ids: [1, 0], title: "【对账管理】查询增加筛选", points: []),          // 0 已经用过，只算 1
     .init(ids: [3], title: "【不该动】没选中", points: []),
 ], to: reportRows, candidates: [0, 1, 2])
@@ -501,6 +591,110 @@ let single = TaskReport.restore(mergedRows[1])
 check(single.count == 1 && single[0].cells[1] == "对账查询" && single[0].titleSource == "关联需求", "单行还原原标题和来源")
 let (badRows, badDone) = TaskReport.apply([.init(ids: [1], title: "没有模块括号", points: [])], to: reportRows, candidates: [1])
 check(badDone == 0 && badRows[1].cells[1] == "对账查询", "标题不合格就不改")
+
+// 发版说明缓存按具体上线点匹配，同分支修复不覆盖原需求。
+do {
+    let original = try requirement(saved.id)
+    let id = try ReleaseNotes.open(store: store, requirement: original)
+    check(id == shipped.releaseNoteId, "同一上线点复用已编辑说明")
+    let note = try ReleaseNotes.notes(store: store, id: id)[0]
+    try ReleaseNotes.save(store: store, id: id, revision: note.revision, content: "核对业务细节", edition: .detailed)
+    let editions = try ReleaseNotes.notes(store: store, id: id)[0]
+    check(editions.content == "1. 新增导出" && editions.detail == "核对业务细节", "两档正文独立保存")
+    try store.db.execute("UPDATE release_notes SET updated_at=datetime('now','-15 days') WHERE id=?", [id])
+    let expired = try ReleaseNotes.notes(store: store, id: id)
+    check(expired.isEmpty, "过期缓存即刻对查询不可见")
+    try ReleaseNotes.pruneExpired(store: store)
+    let deleted = try store.db.query("SELECT 1 FROM release_notes WHERE id=?", [id]).isEmpty
+    check(deleted, "14天过期缓存物理清理")
+    let newId = try ReleaseNotes.open(store: store, requirement: original)
+    let evidence = try ReleaseNotes.material(store: store, id: newId)
+    check(newId != id && evidence.contains("【最终代码差异】") && evidence.contains("+feature"), "原需求过期后从原始交付恢复差异")
+    let metadata = try ReleaseNotes.evidence(store: store, id: newId, allowsSource: false)
+    check(metadata.fallback && metadata.text.contains(original.title) && !metadata.text.contains("+feature"), "未授权源码时，即使差异存在也仅使用需求记录")
+    let fixNote = try ReleaseNotes.open(store: store, requirement: fix)
+    check(fixNote != newId, "同名分支的修复匹配自己的缓存")
+    try store.db.execute("UPDATE release_notes SET base_oid=?,merged_oid=? WHERE id=?", [String(repeating: "0", count: 40), tip, newId])
+    let fallback = try ReleaseNotes.material(store: store, id: newId)
+    check(fallback.contains(original.title) && fallback.contains("【变更记录】") && !fallback.contains("【最终代码差异】"), "提交丢失时仅提供对应需求材料")
+}
+
+// 取消时的例外只作用于已取消需求的独占分支；仍核对远端租约并建立恢复点。
+do {
+    let name = "feature/cancel-only"
+    let created = try store.saveRequirement(RequirementDraft(projectId: project.id, title: "取消并回收", releaseDate: "2026-12-14"), link: .new(name: name, base: "test"))
+    sh(work, "checkout", name); commit("only.txt", "sample", "临时功能"); sh(work, "checkout", "master")
+    sh(work, "push", "origin", name)
+    let r = try requirement(created.id)
+    let candidate = try Branches.cancellationBranch(store: store, requirement: r, project: project)!
+    check(candidate.inProd == false && !candidate.checkedOut, "独占未合并分支可以选择回收")
+    let other = try store.saveRequirement(RequirementDraft(projectId: project.id, title: "共用校验", releaseDate: "2026-12-14"))
+    try store.db.execute("INSERT INTO requirement_branches(requirement_id,project_id,branch_name,created_at) VALUES(?,?,?,?)", [other.id, project.id, name, Clock.stamp()])
+    let shared = try Branches.cancellationBranch(store: store, requirement: r, project: project)
+    check(shared == nil, "共用分支跳过删除选项")
+    try store.close(r, as: .cancelled)
+    let protected = Branches.deleteAfterCancellation(store: store, project: project, branch: candidate, scope: .all, requirementId: r.id)
+    check(!protected.ok && Git.run(work, ["show-ref","--verify","refs/heads/" + name]).ok, "确认后新增关联也会拒删")
+    try store.db.execute("DELETE FROM requirement_branches WHERE requirement_id=?", [other.id])
+    sh(work, "checkout", name)
+    let current = Branches.deleteAfterCancellation(store: store, project: project, branch: candidate, scope: .all, requirementId: r.id)
+    check(!current.ok, "取消后仍禁止删除已检出分支")
+    sh(work, "checkout", "master")
+    let result = Branches.deleteAfterCancellation(store: store, project: project, branch: candidate, scope: .all, requirementId: r.id)
+    check(result.ok && !Git.run(origin, ["show-ref","--verify","refs/heads/" + name]).ok, "独占未合并分支的本地和远端均已回收")
+    let records = try Branches.recovery(store: store, projects: [project])
+    if let found = records.first(where: { $0.branchName == name }) {
+        try Branches.restore(store: store, project: project, item: found, as: name)
+        check(sh(work, "rev-parse", name) == candidate.localOid, "未合并提交可从回收站完整恢复")
+    } else { check(false, "取消后存在可恢复记录") }
+    let closed = try requirement(r.id)
+    check(closed.closedState == ClosedState.cancelled.rawValue, "删除与恢复不影响已取消状态")
+}
+
+// 本地单删保留远端；只有远端时回收的对象仍可恢复为本地分支。
+for remoteOnly in [false, true] {
+    let name = remoteOnly ? "feature/cancel-remote" : "feature/cancel-local"
+    let draft = RequirementDraft(projectId: project.id, title: name, releaseDate: "2026-12-14")
+    let saved = try store.saveRequirement(draft, link: .new(name: name, base: "test"))
+    sh(work, "push", "origin", name)
+    if remoteOnly { sh(work, "branch", "-D", name) }
+    let item = try requirement(saved.id)
+    let branch = try Branches.cancellationBranch(store: store, requirement: item, project: project)!
+    try store.close(item, as: .cancelled)
+    let result = Branches.deleteAfterCancellation(store: store, project: project, branch: branch, scope: remoteOnly ? .all : .local, requirementId: item.id)
+    let onRemote = Git.run(origin, ["show-ref", "--verify", "--quiet", "refs/heads/" + name]).ok
+    let recoverable = try Branches.recovery(store: store, projects: [project]).contains { $0.branchName == name }
+    check(result.ok && onRemote == !remoteOnly && recoverable, "按取消范围删除并留恢复点：" + name)
+}
+
+// 中途添加又撤回的能力，即使提交标题提到，也不能出现在给生成模型的材料里。
+do {
+    let base = sh(work, "rev-parse", "HEAD")
+    sh(work, "checkout", "-b", "feature/net-delivery")
+    commit("net.txt", "临时群聊分享", "临时群聊分享")
+    commit("net.txt", "导出订单", "导出订单")
+    let tip = sh(work, "rev-parse", "HEAD")
+    let id = try ReleaseNotes.create(store: store, project: project, repo: work, source: "feature/net-delivery", base: base, sourceOid: tip, merged: tip)
+    let material = try ReleaseNotes.material(store: store, id: id)
+    check(material.contains("导出订单") && !material.contains("临时群聊分享"), "历史提交中的撤回功能不会送给模型")
+    sh(work, "checkout", "master")
+}
+
+do {
+    var stored = AIConfig()
+    stored.baseURL = "https://internal.example/v1"
+    stored.apiKey = "fixture"
+    var draft = stored
+    draft.apiKey = ""
+    check(AI.resolvingKey(draft, stored: stored).apiKey == "fixture", "同域名可复用已有密钥")
+    draft.baseURL = "https://different.example"
+    check(AI.resolvingKey(draft, stored: stored).apiKey.isEmpty, "更换域名禁止复用原密钥")
+    draft.baseURL = "http://external.example"
+    draft.apiKey = "fixture"
+    expectError("HTTPS") { _ = try AI.models(draft) }
+    draft.baseURL = "bad address"
+    expectError("接口地址不对") { _ = try AI.request(draft) }
+}
 
 print(failures == 0 ? "全部通过：\(passed) 项" : "失败 \(failures) 项，通过 \(passed) 项")
 exit(failures == 0 ? 0 : 1)

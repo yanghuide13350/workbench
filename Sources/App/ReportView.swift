@@ -4,10 +4,16 @@ import SwiftUI
 /// 可以让 AI 整理标题，勾选后复制八列到 Excel。
 struct ReportView: View {
     @Environment(AppModel.self) private var model
-    @State private var period = Period.week
-    @State private var start = Date()
-    @State private var end = Date()
-    @State private var projectId = 0
+    struct Filter: Equatable {
+        let start: String
+        let end: String
+        let projectId: Int
+    }
+
+    private var filter: Filter {
+        Filter(start: Clock.dayKey(model.reportStart), end: Clock.dayKey(model.reportEnd), projectId: model.reportProjectId)
+    }
+
     @State private var detail: TaskReport.Row?
 
     enum Period: String, CaseIterable { case week = "本周", lastWeek = "上周", month = "本月", lastMonth = "上月", custom = "自定义" }
@@ -28,37 +34,38 @@ struct ReportView: View {
             table
         }
         .padding(.horizontal, 36).padding(.top, 34).padding(.bottom, 28)
-        .onAppear {
-            applyPeriod()
-            if model.report == nil { Task { await generate() } }
+        .task(id: filter) {
+            if model.reportFilter != filter || (model.report == nil && model.reportBusy.isEmpty) {
+                await generate()
+            }
         }
         .sheet(item: $detail) { row in ReportDetailSheet(row: row) }
     }
 
     private var controls: some View {
-        HStack(alignment: .center, spacing: 16) {
-            Segmented(options: Period.allCases.map { ($0, $0.rawValue) }, selection: $period)
-                .frame(width: 360)
-                .onChange(of: period) { _, _ in applyPeriod(); if period != .custom { Task { await generate() } } }
-            HStack(spacing: 8) {
-                DateField(date: $start).frame(width: 200)
-                Text("至").font(.system(size: 14)).foregroundStyle(Theme.ink3).fixedSize()
-                DateField(date: $end).frame(width: 200)
+        @Bindable var model = model
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Segmented(options: Period.allCases.map { ($0, $0.rawValue) }, selection: Binding(
+                    get: { model.reportPeriod }, set: { model.reportPeriod = $0; applyPeriod() }))
+                    .frame(maxWidth: 360)
+                Spacer()
+                SelectField(options: [(0, "全部项目")] + model.projects.map { ($0.id, $0.name) }, selection: $model.reportProjectId)
+                    .frame(maxWidth: 200)
             }
-            .onChange(of: start) { _, _ in period = matchingPeriod() }
-            .onChange(of: end) { _, _ in period = matchingPeriod() }
-            Text("\((Clock.daysBetween(Clock.dayKey(start), Clock.dayKey(end)) ?? 0) + 1) 天")
-                .font(.system(size: 13)).foregroundStyle(Theme.ink3).fixedSize()
-            Spacer(minLength: 8)
-            SelectField(options: [(0, "全部项目")] + model.projects.map { ($0.id, $0.name) }, selection: $projectId)
-            .frame(width: 200)
-            .onChange(of: projectId) { _, _ in Task { await generate() } }
+            HStack(spacing: 8) {
+                DateField(date: Binding(get: { model.reportStart }, set: { model.reportStart = $0; model.reportPeriod = matchingPeriod() })).frame(maxWidth: 200)
+                Text("至").foregroundStyle(Theme.ink3)
+                DateField(date: Binding(get: { model.reportEnd }, set: { model.reportEnd = $0; model.reportPeriod = matchingPeriod() })).frame(maxWidth: 200)
+                Text("\((Clock.daysBetween(filter.start, filter.end) ?? 0) + 1) 天")
+                    .font(.system(size: 13)).foregroundStyle(Theme.ink3)
+            }
         }
         .card(padding: 16)
     }
 
     private var table: some View {
-        let report = model.report
+        let report = model.reportFilter == filter ? model.report : nil
         let rows = report?.rows ?? []
         let selected = rows.filter { model.reportSelection.contains($0.id) }
         return VStack(alignment: .leading, spacing: 0) {
@@ -146,19 +153,18 @@ struct ReportView: View {
         let today = Date()
         let weekStart = Equivalent.weekStart(today)
         let monthStart = Equivalent.monthStart(today)
-        switch period {
-        case .week: start = weekStart; end = today
-        case .lastWeek: start = Clock.calendar.date(byAdding: .day, value: -7, to: weekStart)!; end = Clock.calendar.date(byAdding: .day, value: -1, to: weekStart)!
-        case .month: start = monthStart; end = today
+        switch model.reportPeriod {
+        case .week: model.reportStart = weekStart; model.reportEnd = today
+        case .lastWeek: model.reportStart = Clock.calendar.date(byAdding: .day, value: -7, to: weekStart)!; model.reportEnd = Clock.calendar.date(byAdding: .day, value: -1, to: weekStart)!
+        case .month: model.reportStart = monthStart; model.reportEnd = today
         case .lastMonth:
-            start = Clock.calendar.date(byAdding: .month, value: -1, to: monthStart)!
-            end = Clock.calendar.date(byAdding: .day, value: -1, to: monthStart)!
+            model.reportStart = Clock.calendar.date(byAdding: .month, value: -1, to: monthStart)!
+            model.reportEnd = Clock.calendar.date(byAdding: .day, value: -1, to: monthStart)!
         case .custom: break
         }
     }
 
     private func matchingPeriod() -> Period {
-        let saved = period
         for candidate in [Period.week, .lastWeek, .month, .lastMonth] {
             var s = Date(), e = Date()
             let today = Date(), weekStart = Equivalent.weekStart(today), monthStart = Equivalent.monthStart(today)
@@ -169,21 +175,31 @@ struct ReportView: View {
             case .lastMonth: s = Clock.calendar.date(byAdding: .month, value: -1, to: monthStart)!; e = Clock.calendar.date(byAdding: .day, value: -1, to: monthStart)!
             case .custom: break
             }
-            if Clock.dayKey(s) == Clock.dayKey(start) && Clock.dayKey(e) == Clock.dayKey(end) { return candidate }
+            if Clock.dayKey(s) == Clock.dayKey(model.reportStart) && Clock.dayKey(e) == Clock.dayKey(model.reportEnd) { return candidate }
         }
-        return saved == .custom ? .custom : .custom
+        return .custom
     }
 
     // MARK: 操作
 
     private func generate() async {
-        guard let store = model.store, model.reportBusy.isEmpty else { return }
-        let from = Clock.dayKey(start), to = Clock.dayKey(end)
-        guard from <= to else { model.show("结束日期不能早于开始日期"); return }
+        guard let store = model.store else { return }
+        let requested = filter, operation = UUID()
+        model.reportOperation = operation
+        model.reportFilter = requested
+        model.report = nil
+        model.reportSelection = []
+        guard requested.start <= requested.end else {
+            model.reportBusy = ""
+            model.show("结束日期不能早于开始日期", error: true)
+            return
+        }
         model.reportBusy = "generate"
-        let project = projectId == 0 ? nil : projectId
-        let result = await Task.detached { Result { try TaskReport.generate(store: store, start: from, end: to, projectId: project) } }.value
+        let project = requested.projectId == 0 ? nil : requested.projectId
+        let result = await Task.detached { Result { try TaskReport.generate(store: store, start: requested.start, end: requested.end, projectId: project) } }.value
+        guard model.reportOperation == operation else { return }
         model.reportBusy = ""
+        guard filter == requested else { return }
         switch result {
         case .success(let report):
             model.report = report
@@ -195,10 +211,13 @@ struct ReportView: View {
 
     private func refine() async {
         guard let store = model.store, let report = model.report else { return }
+        let operation = model.reportOperation
         model.reportBusy = "ai"
         let ids = model.reportSelection
         let refined = await Task.detached { TaskReport.refine(report, config: AI.load(store), ids: ids) }.value
+        guard model.reportOperation == operation else { return }
         model.reportBusy = ""
+        guard model.reportFilter == filter else { return }
         // 等待期间重新生成过就不覆盖
         guard model.report?.start == report.start, model.report?.end == report.end, model.report?.rows.count == report.rows.count else { return }
         model.report = refined

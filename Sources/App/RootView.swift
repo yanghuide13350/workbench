@@ -65,6 +65,7 @@ struct RootView: View {
         }
         .animation(.spring(response: 0.3, dampingFraction: 0.85), value: model.toast)
         .sheet(isPresented: $model.showingNewRequirement) { RequirementEditor(editing: nil) }
+        .sheet(item: $model.cancelChoice) { CancelRequirementSheet(choice: $0) }
         .sheet(item: $model.fixingRequirement) { FixSheet(parent: $0) }
         .sheet(isPresented: Binding(get: { model.pendingRelease != nil }, set: { if !$0 && !model.releasing { model.pendingRelease = nil } })) {
             ReleaseConfirmSheet()
@@ -91,7 +92,7 @@ struct Sidebar: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
                     BrandMark(size: 30)
-                    Text("工作台").font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.ink)
+                    Text("纵览台").font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.ink)
                 }
                 if model.store != nil && model.author.isEmpty && model.lastRefresh != nil {
                     Button { editingAuthor = true } label: {
@@ -234,7 +235,7 @@ struct PendingView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             PageHeader(title)
-            EmptyNote(symbol: symbol, title: "这一页还在做", detail: note + "\n旧版工作台里的功能照常能用。")
+            EmptyNote(symbol: symbol, title: "这一页还在做", detail: note + "\n旧版纵览台里的功能照常能用。")
                 .card()
             Spacer()
         }

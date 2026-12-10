@@ -220,6 +220,13 @@ enum Schema {
             branch_name TEXT NOT NULL, base_oid TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,
             PRIMARY KEY (requirement_id, project_id, branch_name));
         """)
+        let noteColumns = try db.columns(of: "release_notes")
+        for column in ["detail_content", "requirement_id", "evidence"] where !noteColumns.contains(column) {
+            try db.execute("ALTER TABLE release_notes ADD COLUMN \(column) TEXT NOT NULL DEFAULT ''")
+        }
+        for column in ["delivery_base", "delivery_merge"] where !requirementColumns.contains(column) {
+            try db.execute("ALTER TABLE requirements ADD COLUMN \(column) TEXT NOT NULL DEFAULT ''")
+        }
         // 助手：对话和操作记录
         try AgentJournal.migrate(db)
     }

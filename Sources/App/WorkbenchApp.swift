@@ -31,7 +31,7 @@ struct WorkbenchApp: App {
     @State private var model = AppModel()
 
     var body: some Scene {
-        Window("工作台", id: "main") {
+        Window("纵览台", id: "main") {
             RootView()
                 .environment(model)
                 .frame(minWidth: 960, minHeight: 620)
@@ -50,7 +50,7 @@ struct WorkbenchApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("新建需求") { model.showingNewRequirement = true }.keyboardShortcut("n")
             }
-            CommandMenu("工作台") {
+            CommandMenu("纵览台") {
                 Button("重新扫描") { Task { await model.refresh() } }.keyboardShortcut("r")
                 Button("复制今天的报工") { model.copyWorklog() }.keyboardShortcut("c", modifiers: [.command, .shift])
                 Button(model.agent.showing ? "关闭助手" : "打开助手") { model.agent.toggle(model.store) }.keyboardShortcut("j")
@@ -114,12 +114,12 @@ struct MenuBarPanel: View {
             }
             Divider()
             HStack {
-                Button("打开工作台") { openMain() }
+                Button("打开纵览台") { openMain() }
                 Button("复制报工") { model.copyWorklog() }.disabled(model.todayCommits.isEmpty)
                 Spacer()
                 Button { Task { await model.refresh() } } label: { Image(systemName: "arrow.clockwise") }
                     .disabled(model.refreshing).help("重新扫描")
-                Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }.help("退出工作台")
+                Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }.help("退出纵览台")
             }
         }
         .padding(14)

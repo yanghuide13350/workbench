@@ -127,7 +127,7 @@ enum Today {
         }
         // 已上线的需求，分支上又有新提交、还没记修复：问一句是不是在修问题
         for req in requirements where req.stage == .shipped && req.reworkCommits > 0 && !req.shippedOid.isEmpty
-            && !requirements.contains(where: { $0.parentId == req.id && $0.isOpen }) {
+            && !req.followUpFixes(in: requirements).contains(where: \.isOpen) {
             items.append(Item(id: "rework-\(req.id)", kind: .rework, tone: .action, title: req.title,
                               detail: "上线后分支上又有 \(req.reworkCommits) 个提交，在修问题的话记一笔修复", requirementId: req.id))
         }

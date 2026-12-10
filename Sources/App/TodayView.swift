@@ -338,7 +338,7 @@ struct TodoRow: View {
             switch item.kind {
             case .overdue, .dueSoon:
                 if let requirement {
-                    Button("改期") { newDate = Clock.date(fromKey: Clock.addDays(Clock.dayKey(), 3)) ?? Date(); rescheduling = true }
+                    Button("改期") { newDate = WorkCalendar.suggestedRelease(afterDays: 3); rescheduling = true }
                         .buttonStyle(QuietButtonStyle())
                         .popover(isPresented: $rescheduling, arrowEdge: .bottom) {
                             ReschedulePopover(requirement: requirement, date: $newDate) { rescheduling = false }
@@ -346,7 +346,7 @@ struct TodoRow: View {
                     Menu {
                         ForEach(ClosedState.allCases, id: \.self) { state in
                             Button("标为\(state.rawValue)") {
-                                Task { await model.perform("已标为\(state.rawValue)") { try $0.close(requirement, as: state) } }
+                                Task { await model.requestClose(requirement, as: state) }
                             }
                         }
                     } label: { Text("关闭") }
@@ -391,6 +391,7 @@ struct ReschedulePopover: View {
     let requirement: Requirement
     @Binding var date: Date
     let done: () -> Void
+    @State private var saving = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -398,16 +399,13 @@ struct ReschedulePopover: View {
                 Text("改到哪天上线").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.ink)
                 Text("原来是 \(requirement.releaseDate)，改成 \(Clock.dayKey(date))").font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
             }
-            // 图形日历只要日期部分，宽度固定，不留右边的空白
-            DatePicker("", selection: $date, displayedComponents: .date)
-                .datePickerStyle(.graphical).labelsHidden()
-                .frame(width: 236, height: 180)
-                .frame(maxWidth: .infinity)
+            ReleaseCalendar(date: date) { date = $0 }
             HStack(spacing: 6) {
                 ForEach([1, 3, 7, 14], id: \.self) { days in
                     let key = Clock.addDays(Clock.dayKey(), days)
                     Button("+\(days) 天") { date = Clock.date(fromKey: key) ?? date }
                         .buttonStyle(ChipButtonStyle(selected: Clock.dayKey(date) == key))
+                        .disabled(Clock.date(fromKey: key).map(WorkCalendar.canRelease(on:)) != true)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -417,13 +415,19 @@ struct ReschedulePopover: View {
                 Button("取消", action: done).buttonStyle(SecondaryButtonStyle()).fixedSize()
                 Button("保存") {
                     let key = Clock.dayKey(date)
-                    done()
-                    Task { await model.perform("已改到 \(key)") { try $0.reschedule(requirement, to: key) } }
+                    saving = true
+                    Task {
+                        let saved = await model.perform("已改到 \(key)") { try $0.reschedule(requirement, to: key) }
+                        saving = false
+                        if saved { done() }
+                    }
                 }
                 .buttonStyle(PrimaryButtonStyle()).fixedSize()
                 .keyboardShortcut(.defaultAction)
+                .disabled(!WorkCalendar.canRelease(on: date) || Clock.dayKey(date) == requirement.releaseDate)
             }
         }
+        .disabled(saving)
         .padding(18)
         .frame(width: 300)
         .background(Theme.sheet)
@@ -446,6 +450,7 @@ struct MonthCalendar: View {
         // 提交数、行数按平台口径（含合并提交），和当量对得上
         let commits = model.summary?.dailyCommits ?? [:]
         let lines = model.summary?.dailyLines ?? [:]
+        let releases = Dictionary(grouping: model.requirements.filter { $0.stage != .closed }, by: \.effectiveReleaseDate)
         let slots: [Int?] = Array(repeating: nil, count: offset) + (1...count).map { $0 }
         let weeks = stride(from: 0, to: slots.count, by: 7).map { Array(slots[$0..<min($0 + 7, slots.count)]) }
 
@@ -466,7 +471,7 @@ struct MonthCalendar: View {
                                 let key = String(format: "%04d-%02d-%02d", year, month, day)
                                 DayCell(day: day, key: key, isToday: day == today, isFuture: day > today,
                                         value: daily[key] ?? 0, commits: commits[key] ?? 0, lines: lines[key] ?? 0,
-                                        releases: model.requirements.filter { $0.releaseDate == key })
+                                        releases: releases[key] ?? [])
                             } else {
                                 Color.clear.frame(maxWidth: .infinity).frame(height: 76)
                             }
@@ -565,7 +570,7 @@ struct DayCell: View {
     private func tooltip(_ schedule: WorkCalendar.Day) -> String {
         var rows = ["\(key) · \(schedule.label)"]
         if !isFuture { rows.append("当量 \(value) · 代码 \(lines) 行 · 提交 \(commits) 次") }
-        rows += releases.map { "上线：\($0.title)（\($0.stage.rawValue)）" }
+        rows += releases.map { $0.stage == .shipped ? "已上线：\($0.title)" : "计划上线：\($0.title)（\($0.stage.rawValue)）" }
         return rows.joined(separator: "\n")
     }
 }

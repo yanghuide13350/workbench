@@ -436,7 +436,7 @@ enum TaskReport {
                 row.mergedFrom = members
                 row.originalTitle = members.map { $0.originalTitle.isEmpty ? $0.cells[1] : $0.originalTitle }.joined(separator: " / ")
                 row.originalSource = "合并了 \(members.count) 行"
-                removed.formUnion(ids.dropFirst())
+                removed.formUnion(members.dropFirst().map(\.id))
             }
             row.cells[1] = group.title
             row.points = group.points

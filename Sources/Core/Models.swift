@@ -107,6 +107,29 @@ struct Requirement: Identifiable, Hashable, Sendable {
     }
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
 
+    func followUpFixes(in requirements: [Requirement]) -> [Requirement] {
+        let children = Dictionary(grouping: requirements.filter {
+            $0.isFix && $0.projectId == projectId && $0.branchName == branchName
+        }, by: \.parentId)
+        var pending = [id]
+        var visited: Set<String> = [id]
+        var result: [Requirement] = []
+        while let parent = pending.popLast() {
+            for fix in children[parent] ?? [] where visited.insert(fix.id).inserted {
+                result.append(fix)
+                pending.append(fix.id)
+            }
+        }
+        return result
+    }
+
+    var shippedDay: String? {
+        guard stage == .shipped, shippedAt.count >= 10 else { return nil }
+        return String(shippedAt.prefix(10))
+    }
+
+    var effectiveReleaseDate: String { shippedDay ?? releaseDate }
+
     var isOpen: Bool { stage != .shipped && stage != .closed }
 
     init(row: Row, projectName: String) {

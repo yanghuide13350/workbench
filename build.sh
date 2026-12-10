@@ -28,7 +28,7 @@ swiftc $COMMON -o $OUT/wbctl $CORE Sources/CLI/*.swift
 swiftc $COMMON -o $OUT/wbtest $CORE Tests/*.swift
 swiftc $COMMON -parse-as-library -o $OUT/GitWorkbench $CORE Sources/App/*.swift
 
-APP=$OUT/工作台.app
+APP=$OUT/纵览台.app
 rm -rf $APP
 mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
 cp $OUT/GitWorkbench $APP/Contents/MacOS/GitWorkbench

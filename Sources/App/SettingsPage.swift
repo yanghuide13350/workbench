@@ -327,7 +327,7 @@ struct AISection: View {
                         .buttonStyle(SecondaryButtonStyle(large: true)).fixedSize()
                 }
             }
-            FormField("API 密钥", hint: hasKey ? "已经存了一个密钥，留空就继续用它" : nil) {
+            FormField("API 密钥", hint: hasKey ? "同一域名留空可沿用已存密钥；更换域名后请填写新密钥" : nil) {
                 SecureField("", text: $config.apiKey, prompt: Text(hasKey ? "••••••••（不改就留空）" : "输入 API 密钥")).fieldBox()
             }
             FormField("思考模式", hint: "起名、整理标题一般不用深度思考；接口不支持思考参数就选跟随默认") {
@@ -342,7 +342,7 @@ struct AISection: View {
             }
             FormField("读源码", hint: sourceHint) {
                 Toggle(isOn: trustBinding) {
-                    Text("这个接口是内部部署的，允许助手把源码发给它").font(.system(size: 14)).foregroundStyle(Theme.ink)
+                    Text("这个接口是内部部署的，允许助手和上线说明使用源码").font(.system(size: 14)).foregroundStyle(Theme.ink)
                 }
                 .toggleStyle(.checkbox)
                 .disabled(config.host.isEmpty || config.isLocal)
@@ -387,9 +387,7 @@ struct AISection: View {
 
     private func draft() -> AIConfig {
         guard let store = model.store else { return config }
-        var value = config
-        if value.apiKey.isEmpty { value.apiKey = AI.load(store).apiKey }
-        return value
+        return AI.resolvingKey(config, stored: AI.load(store))
     }
 
     private func save() {

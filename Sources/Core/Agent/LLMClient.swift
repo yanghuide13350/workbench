@@ -12,7 +12,7 @@ enum LLMClient {
     static func stream(_ config: AIConfig, system: String, messages: [AgentMessage], tools: [ToolSpec],
                        onDelta: @Sendable (AgentDelta) -> Void) async throws -> AgentReply {
         guard config.isReady else { throw UserError("先在设置里配好 AI（接口地址、模型和密钥）") }
-        var request = AI.request(config)
+        var request = try AI.request(config)
         request.timeoutInterval = 180
         let anthropic = config.protocolName == "anthropic"
         let body = anthropic ? anthropicBody(config, system: system, messages: messages, tools: tools)
@@ -21,7 +21,7 @@ enum LLMClient {
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
 
         let (bytes, response): (URLSession.AsyncBytes, URLResponse)
-        do { (bytes, response) = try await URLSession.shared.bytes(for: request) }
+        do { (bytes, response) = try await AI.session.bytes(for: request) }
         catch is CancellationError { throw CancellationError() }
         catch let error as URLError where error.code == .cancelled { throw CancellationError() }
         catch { throw UserError("连不上 AI 接口：\(error.localizedDescription)") }
