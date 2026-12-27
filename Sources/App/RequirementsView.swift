@@ -2,12 +2,29 @@ import SwiftUI
 import AppKit
 
 struct RequirementsView: View {
+    private enum BoardMode: Hashable { case open, shipped }
+
+    private struct ShippedProjectGroup: Identifiable {
+        let projectId: Int
+        let projectName: String
+        let items: [Requirement]
+        var id: Int { projectId }
+    }
+
+    private struct ShippedMonthGroup: Identifiable {
+        let monthKey: String
+        let title: String
+        let totalCount: Int
+        let projects: [ShippedProjectGroup]
+        var id: String { monthKey }
+    }
+
     @Environment(AppModel.self) private var model
+    @State private var mode: BoardMode = .open
     @State private var showClosed = false
-    @State private var showingShipped = false
     @State private var query = ""
-    @State private var selectedProjectId = 0
-    @State private var pickedShippedId: String?
+    @State private var openProjectId = 0
+    @State private var shippedProjectId = 0
 
     private let stages: [Stage] = [.todo, .developing, .testing]
 
@@ -21,43 +38,66 @@ struct RequirementsView: View {
         let shipped = model.requirements.filter {
             $0.stage == .shipped && projects.contains($0.projectId) && recent.contains($0.effectiveReleaseDate)
         }
-        let rows = open.filter(matchesBoard).sorted { ($0.releaseDate, $0.id) < ($1.releaseDate, $1.id) }
+        let shippedByProject = Dictionary(grouping: shipped, by: \.projectId)
+        let shippedProjects = model.projects.filter { shippedByProject[$0.id] != nil }
+        let rows = open.filter(matchesOpenBoard).sorted { ($0.releaseDate, $0.id) < ($1.releaseDate, $1.id) }
         let columns = Dictionary(grouping: rows, by: \.stage)
+        let shippedMatches = shipped.filter {
+            (shippedProjectId == 0 || $0.projectId == shippedProjectId) && $0.matchesRequirementSearch(query)
+        }.sorted {
+            if $0.effectiveReleaseDate != $1.effectiveReleaseDate { return $0.effectiveReleaseDate > $1.effectiveReleaseDate }
+            if $0.shippedAt != $1.shippedAt { return $0.shippedAt > $1.shippedAt }
+            return $0.id < $1.id
+        }
+        let monthGroups = groupShippedByMonth(shippedMatches, today: today)
         GeometryReader { geometry in
             let inlineDetail = geometry.size.width >= 1040
             let listWidth = geometry.size.width - (inlineDetail && model.selectedRequirementId != nil ? 380 : 0)
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 16) {
                     let late = open.filter { $0.releaseDate < today }.count
-                    let subtitle = "进行中 \(open.count) 项" + (late > 0 ? " · 逾期 \(late) 项" : "")
+                    let subtitle = mode == .open
+                        ? "进行中 \(open.count) 项" + (late > 0 ? " · 逾期 \(late) 项" : "")
+                        : "最近 45 天上线 \(shipped.count) 项" + (shippedProjects.isEmpty ? "" : " · \(shippedProjects.count) 个项目")
                     if listWidth >= 740 {
-                        PageHeader("需求", subtitle: subtitle) { toolbar(shipped.count) }
+                        PageHeader("需求", subtitle: subtitle) { toolbar() }
                     } else {
                         PageHeader("需求", subtitle: subtitle)
-                        toolbar(shipped.count)
+                        toolbar()
                     }
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            projectChip(nil, count: open.count, overdue: false)
-                            ForEach(activeProjects) { project in
-                                let items = groups[project.id] ?? []
-                                projectChip(project, count: items.count, overdue: items.contains { $0.releaseDate < today })
-                            }
+                    if listWidth >= 620 {
+                        HStack(spacing: 10) {
+                            modeSwitcher(openCount: open.count, shippedCount: shipped.count)
+                            Rectangle().fill(Theme.rule).frame(width: 1, height: 18)
+                            projectFilterRow(activeProjects: activeProjects, openGroups: groups,
+                                             shippedProjects: shippedProjects, shippedGroups: shippedByProject,
+                                             openCount: open.count, shippedCount: shipped.count, today: today)
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 10) {
+                            modeSwitcher(openCount: open.count, shippedCount: shipped.count)
+                            projectFilterRow(activeProjects: activeProjects, openGroups: groups,
+                                             shippedProjects: shippedProjects, shippedGroups: shippedByProject,
+                                             openCount: open.count, shippedCount: shipped.count, today: today)
                         }
                     }
                     ScrollView {
                         VStack(alignment: .leading, spacing: 16) {
-                            let width = listWidth - 48
-                            let roomy = width >= 748
-                            let minimum = stages.reduce(CGFloat(28)) { $0 + (columns[$1] == nil ? 104 : 190) }
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(alignment: .top, spacing: 14) {
-                                    ForEach(stages, id: \.self) { stage in
-                                        column(stage, list: columns[stage] ?? [], roomy: roomy)
-                                    }
-                                }.frame(width: max(width, minimum), alignment: .leading)
+                            if mode == .open {
+                                let width = listWidth - 48
+                                let roomy = width >= 748
+                                let minimum = stages.reduce(CGFloat(28)) { $0 + (columns[$1] == nil ? 104 : 190) }
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(alignment: .top, spacing: 14) {
+                                        ForEach(stages, id: \.self) { stage in
+                                            column(stage, list: columns[stage] ?? [], roomy: roomy)
+                                        }
+                                    }.frame(width: max(width, minimum), alignment: .leading)
+                                }
+                                if showClosed { closedList(projects: projects) }
+                            } else {
+                                shippedBoard(monthGroups, totalShipped: shipped.count)
                             }
-                            if showClosed { closedList }
                         }.padding(.bottom, 26)
                     }
                 }
@@ -67,16 +107,16 @@ struct RequirementsView: View {
             }
             .overlay(alignment: .trailing) { if !inlineDetail { detail } }
         }
-        .onChange(of: activeProjects.map(\.id)) { _, ids in
-            if selectedProjectId != 0 && !ids.contains(selectedProjectId) { selectedProjectId = 0 }
-        }
-        .sheet(isPresented: $showingShipped, onDismiss: {
-            if let id = pickedShippedId {
-                model.selectedRequirementId = id
-                pickedShippedId = nil
+        .onAppear {
+            if let selected = model.requirement(model.selectedRequirementId), selected.stage == .shipped {
+                mode = .shipped
             }
-        }) {
-            ShippedRequirementsSheet(requirements: shipped) { pickedShippedId = $0 }
+        }
+        .onChange(of: activeProjects.map(\.id)) { _, ids in
+            if openProjectId != 0 && !ids.contains(openProjectId) { openProjectId = 0 }
+        }
+        .onChange(of: shippedProjects.map(\.id)) { _, ids in
+            if shippedProjectId != 0 && !ids.contains(shippedProjectId) { shippedProjectId = 0 }
         }
         .animation(.easeOut(duration: 0.2), value: model.selectedRequirementId)
         // 在终端或 IDE 里切了分支，回到窗口时「当前」标记跟着更新
@@ -110,23 +150,83 @@ struct RequirementsView: View {
         }
     }
 
-    private func matchesBoard(_ item: Requirement) -> Bool {
-        (selectedProjectId == 0 || selectedProjectId == item.projectId) && item.matchesRequirementSearch(query)
+    private func matchesOpenBoard(_ item: Requirement) -> Bool {
+        (openProjectId == 0 || openProjectId == item.projectId) && item.matchesRequirementSearch(query)
     }
 
-    private func projectChip(_ project: Project?, count: Int, overdue: Bool) -> some View {
+    private func modeSwitcher(openCount: Int, shippedCount: Int) -> some View {
+        HStack(spacing: 2) {
+            modeButton(.open, title: "进行中", count: openCount, dot: nil)
+            modeButton(.shipped, title: "已上线", count: shippedCount, dot: Theme.stageColor(.shipped))
+        }
+        .padding(3)
+        .background(Theme.sunk, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.ruleSoft))
+        .fixedSize()
+    }
+
+    private func modeButton(_ target: BoardMode, title: String, count: Int, dot: Color?) -> some View {
+        let selected = mode == target
+        return Button {
+            withAnimation(.easeOut(duration: 0.16)) { mode = target }
+        } label: {
+            HStack(spacing: 5) {
+                if let dot { Circle().fill(dot).frame(width: 6, height: 6) }
+                Text(title)
+                    .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(selected ? Theme.ink : Theme.ink2)
+                Text("\(count)")
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(selected ? Theme.ink2 : Theme.ink3)
+            }
+            .padding(.horizontal, 11)
+            .frame(height: 28)
+            .background {
+                if selected {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.sheet)
+                        .shadow(color: .black.opacity(0.08), radius: 2, y: 1)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func projectFilterRow(activeProjects: [Project], openGroups: [Int: [Requirement]],
+                                  shippedProjects: [Project], shippedGroups: [Int: [Requirement]],
+                                  openCount: Int, shippedCount: Int, today: String) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                if mode == .open {
+                    projectChip(nil, count: openCount, overdue: false, selection: $openProjectId)
+                    ForEach(activeProjects) { project in
+                        let items = openGroups[project.id] ?? []
+                        projectChip(project, count: items.count, overdue: items.contains { $0.releaseDate < today }, selection: $openProjectId)
+                    }
+                } else {
+                    projectChip(nil, count: shippedCount, overdue: false, selection: $shippedProjectId)
+                    ForEach(shippedProjects) { project in
+                        let items = shippedGroups[project.id] ?? []
+                        projectChip(project, count: items.count, overdue: false, selection: $shippedProjectId)
+                    }
+                }
+            }
+        }
+    }
+
+    private func projectChip(_ project: Project?, count: Int, overdue: Bool, selection: Binding<Int>) -> some View {
         let id = project?.id ?? 0
-        return Button { selectedProjectId = id } label: {
+        return Button { selection.wrappedValue = id } label: {
             HStack(spacing: 6) {
                 if project != nil { ProjectDot(id: id) }
                 Text(project?.name ?? "全部")
                 Text("\(count)").monospacedDigit()
                 if overdue { Circle().fill(Theme.urgent).frame(width: 5, height: 5).accessibilityLabel("有逾期需求") }
             }
-        }.buttonStyle(ChipButtonStyle(selected: selectedProjectId == id))
+        }.buttonStyle(ChipButtonStyle(selected: selection.wrappedValue == id))
     }
 
-    private func toolbar(_ shippedCount: Int) -> some View {
+    private func toolbar() -> some View {
         HStack(spacing: 8) {
             RequirementSearchField(query: $query).frame(minWidth: 140, idealWidth: 180, maxWidth: 220)
             Button { Task { await model.refreshRequirementBoard() } } label: {
@@ -135,15 +235,20 @@ struct RequirementsView: View {
             }
             .buttonStyle(IconButtonStyle(size: 34)).accessibilityLabel("刷新需求").help("刷新需求状态和当前分支")
             .disabled(model.refreshingRequirementBoard || model.refreshing || model.store == nil)
-            Button { showingShipped = true } label: {
-                HStack(spacing: 6) {
-                    Circle().fill(Theme.stageColor(.shipped)).frame(width: 7, height: 7)
-                    Text("已上线 \(shippedCount)")
+            if mode == .open {
+                Button { withAnimation(.easeOut(duration: 0.16)) { showClosed.toggle() } } label: {
+                    Image(systemName: showClosed ? "archivebox.fill" : "archivebox")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(showClosed ? .white : Theme.ink2)
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(showClosed ? Theme.accent : Theme.sheet))
+                        .overlay(Circle().strokeBorder(showClosed ? Color.clear : Theme.rule))
+                        .contentShape(Circle())
                 }
-            }.buttonStyle(SecondaryButtonStyle(large: true)).fixedSize()
-            Button { showClosed.toggle() } label: {
-                Label(showClosed ? "隐藏已关闭" : "已关闭", systemImage: "archivebox")
-            }.buttonStyle(SecondaryButtonStyle(large: true)).fixedSize()
+                .buttonStyle(.plain)
+                .accessibilityLabel(showClosed ? "隐藏已关闭" : "已关闭")
+                .help(showClosed ? "隐藏已关闭需求" : "查看最近 \(Store.closedRetentionDays) 天已关闭的需求")
+            }
             Button { model.showingNewRequirement = true } label: { Label("新建需求", systemImage: "plus") }
                 .buttonStyle(PrimaryButtonStyle(large: true)).fixedSize()
         }
@@ -160,7 +265,7 @@ struct RequirementsView: View {
             }
             .padding(.horizontal, 4).padding(.bottom, 2)
             ForEach(list) { requirement in
-                RequirementCard(requirement: requirement, selected: requirement.id == model.selectedRequirementId, showsProjectName: selectedProjectId == 0)
+                RequirementCard(requirement: requirement, selected: requirement.id == model.selectedRequirementId, showsProjectName: openProjectId == 0)
                     .onTapGesture { model.selectedRequirementId = requirement.id }
             }
             if list.isEmpty {
@@ -178,13 +283,119 @@ struct RequirementsView: View {
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.black.opacity(0.025)))
     }
 
-    private var closedList: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionHeader("已关闭", subtitle: "手动标为完成、搁置或取消的需求")
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 12)], spacing: 12) {
-                ForEach(model.requirements.filter { $0.stage == .closed && matchesBoard($0) }) { requirement in
-                    RequirementCard(requirement: requirement, selected: requirement.id == model.selectedRequirementId, fillHeight: true, showsProjectName: selectedProjectId == 0)
-                        .onTapGesture { model.selectedRequirementId = requirement.id }
+    private func closedList(projects: Set<Int>) -> some View {
+        let items = model.requirements
+            .filter { $0.stage == .closed && projects.contains($0.projectId) && matchesOpenBoard($0) }
+            .sorted { ($0.closedAt, $0.updatedAt, $0.id) > ($1.closedAt, $1.updatedAt, $1.id) }
+        return VStack(alignment: .leading, spacing: 10) {
+            SectionHeader("已关闭", subtitle: "最近 \(Store.closedRetentionDays) 天手动关闭的需求，到期自动彻底删除")
+            if items.isEmpty {
+                Text("最近 \(Store.closedRetentionDays) 天没有已关闭的需求")
+                    .font(.system(size: 13)).foregroundStyle(Theme.ink3)
+                    .padding(.vertical, 8)
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 12)], spacing: 12) {
+                    ForEach(items) { requirement in
+                        RequirementCard(requirement: requirement, selected: requirement.id == model.selectedRequirementId, fillHeight: true, showsProjectName: openProjectId == 0)
+                            .onTapGesture { model.selectedRequirementId = requirement.id }
+                    }
+                }
+            }
+        }
+    }
+
+    private func groupShippedByMonth(_ items: [Requirement], today: String) -> [ShippedMonthGroup] {
+        let currentYear = String(today.prefix(4))
+        let byMonth = Dictionary(grouping: items) { String($0.effectiveReleaseDate.prefix(7)) }
+        let projectOrder = Dictionary(uniqueKeysWithValues: model.projects.enumerated().map { ($0.element.id, $0.offset) })
+        return byMonth.keys.sorted(by: >).map { monthKey in
+            let monthItems = byMonth[monthKey] ?? []
+            let byProject = Dictionary(grouping: monthItems, by: \.projectId)
+            let projectGroups = byProject.keys.sorted {
+                (projectOrder[$0] ?? Int.max, $0) < (projectOrder[$1] ?? Int.max, $1)
+            }.compactMap { pid -> ShippedProjectGroup? in
+                guard let groupItems = byProject[pid], let first = groupItems.first else { return nil }
+                return ShippedProjectGroup(projectId: pid, projectName: first.projectName, items: groupItems)
+            }
+            return ShippedMonthGroup(monthKey: monthKey, title: monthTitle(monthKey, currentYear: currentYear),
+                                     totalCount: monthItems.count, projects: projectGroups)
+        }
+    }
+
+    private func monthTitle(_ monthKey: String, currentYear: String) -> String {
+        let parts = monthKey.split(separator: "-")
+        guard parts.count == 2, let month = Int(parts[1]) else { return monthKey }
+        let year = String(parts[0])
+        return year == currentYear ? "\(month) 月" : "\(year) 年 \(month) 月"
+    }
+
+    private func shippedBoard(_ monthGroups: [ShippedMonthGroup], totalShipped: Int) -> some View {
+        let gridColumns = [GridItem(.adaptive(minimum: 230), spacing: 12)]
+        return Group {
+            if monthGroups.isEmpty {
+                EmptyNote(symbol: "checkmark.circle",
+                          title: totalShipped == 0 ? "最近 45 天没有上线的需求" : "没有匹配的已上线需求")
+                    .padding(.top, 24)
+            } else {
+                LazyVStack(alignment: .leading, spacing: 20) {
+                    ForEach(monthGroups) { month in
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(spacing: 8) {
+                                Text(month.title)
+                                    .font(.system(size: 16, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(Theme.ink)
+                                CountPill(count: month.totalCount)
+                                if shippedProjectId == 0 && month.projects.count > 1 {
+                                    Text("\(month.projects.count) 个项目")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Theme.ink3)
+                                }
+                                Spacer()
+                            }
+                            .padding(.horizontal, 4)
+
+                            if shippedProjectId == 0 {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    ForEach(month.projects) { project in
+                                        VStack(alignment: .leading, spacing: 10) {
+                                            HStack(spacing: 7) {
+                                                ProjectDot(id: project.projectId)
+                                                Text(project.projectName)
+                                                    .font(.system(size: 13.5, weight: .semibold))
+                                                    .foregroundStyle(Theme.ink2)
+                                                CountPill(count: project.items.count)
+                                                Spacer()
+                                                if month.projects.count > 1 {
+                                                    Button("只看此项目") { shippedProjectId = project.projectId }
+                                                        .buttonStyle(QuietButtonStyle(color: Theme.ink3))
+                                                }
+                                            }
+                                            .padding(.horizontal, 2)
+                                            LazyVGrid(columns: gridColumns, spacing: 12) {
+                                                ForEach(project.items) { requirement in
+                                                    ShippedRequirementCard(requirement: requirement,
+                                                                           selected: requirement.id == model.selectedRequirementId)
+                                                        .onTapGesture { model.selectedRequirementId = requirement.id }
+                                                }
+                                            }
+                                        }
+                                        .padding(12)
+                                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.black.opacity(0.025)))
+                                    }
+                                }
+                            } else {
+                                LazyVGrid(columns: gridColumns, spacing: 12) {
+                                    ForEach(month.projects.flatMap(\.items)) { requirement in
+                                        ShippedRequirementCard(requirement: requirement,
+                                                               selected: requirement.id == model.selectedRequirementId)
+                                            .onTapGesture { model.selectedRequirementId = requirement.id }
+                                    }
+                                }
+                                .padding(12)
+                                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.black.opacity(0.025)))
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -702,193 +913,68 @@ private struct RequirementSearchField: View {
     }
 }
 
-private struct ShippedRequirementsSheet: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    let requirements: [Requirement]
-    let select: (String) -> Void
-    @State private var query = ""
-    @State private var selectedProjectId = 0
-    @State private var hoveredId: String?
-
-    private struct DayGroup: Identifiable {
-        let day: String
-        let items: [Requirement]
-        var id: String { day }
-    }
+private struct ShippedRequirementCard: View {
+    let requirement: Requirement
+    let selected: Bool
+    @State private var hovering = false
 
     var body: some View {
-        let byProject = Dictionary(grouping: requirements, by: \.projectId)
-        let projects = model.projects.filter { byProject[$0.id] != nil }
-        let matches = requirements.filter {
-            (selectedProjectId == 0 || $0.projectId == selectedProjectId) && $0.matchesRequirementSearch(query)
-        }.sorted {
-            if $0.effectiveReleaseDate != $1.effectiveReleaseDate { return $0.effectiveReleaseDate > $1.effectiveReleaseDate }
-            if $0.shippedAt != $1.shippedAt { return $0.shippedAt > $1.shippedAt }
-            return $0.id < $1.id
-        }
-        let dayGroups = groupByDay(matches)
-        DialogFrame(symbol: "checkmark.circle.fill", title: "已上线",
-                    subtitle: "最近 45 天上线的需求，按实际上线日显示。线上有问题点开在原分支上继续修",
-                    tint: Theme.moss, soft: Theme.mossSoft, width: 680) {
-            VStack(alignment: .leading, spacing: 12) {
-                RequirementSearchField(query: $query)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        chip(nil, count: requirements.count)
-                        ForEach(projects) { project in chip(project, count: byProject[project.id]?.count ?? 0) }
-                    }
-                }
-                ScrollView {
-                    if dayGroups.isEmpty {
-                        EmptyNote(symbol: "checkmark.circle", title: requirements.isEmpty ? "最近 45 天没有上线的需求" : "没有匹配的已上线需求")
-                    } else {
-                        LazyVStack(alignment: .leading, spacing: 14) {
-                            ForEach(dayGroups) { group in
-                                daySection(group)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
-                }
-            }.padding(18).frame(height: 480).background(Theme.paper)
-        } footer: {
-            Text(selectedProjectId == 0 && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                 ? "共 \(requirements.count) 条 · \(projects.count) 个项目" : "当前 \(matches.count) 条 / 共 \(requirements.count) 条")
-                .font(.caption).foregroundStyle(Theme.ink2)
-            Spacer()
-            Button("关闭") { dismiss() }.buttonStyle(SecondaryButtonStyle(large: true)).keyboardShortcut(.cancelAction)
-        }
-        .onChange(of: projects.map(\.id)) { _, ids in
-            if !ids.contains(selectedProjectId) { selectedProjectId = 0 }
-        }
-    }
-
-    private func groupByDay(_ items: [Requirement]) -> [DayGroup] {
-        var order: [String] = []
-        var map: [String: [Requirement]] = [:]
-        for item in items {
-            let day = item.effectiveReleaseDate
-            if map[day] == nil { order.append(day) }
-            map[day, default: []].append(item)
-        }
-        return order.map { DayGroup(day: $0, items: map[$0] ?? []) }
-    }
-
-    private func dayHeading(_ day: String) -> String {
-        let today = Clock.dayKey()
-        let short = day.count >= 10 ? String(day.dropFirst(5)) : day
-        if day == today { return "今天 · \(short)" }
-        if day == Clock.addDays(today, -1) { return "昨天 · \(short)" }
-        if let date = Clock.date(fromKey: day) {
-            let weekday = Clock.calendar.component(.weekday, from: date)
-            let names = ["", "周日", "周一", "周二", "周三", "周四", "周五", "周六"]
-            let sameYear = day.prefix(4) == today.prefix(4)
-            let label = sameYear ? short : day
-            if weekday >= 1 && weekday < names.count { return "\(label) · \(names[weekday])" }
-            return label
-        }
-        return day
-    }
-
-    private func chip(_ project: Project?, count: Int) -> some View {
-        let id = project?.id ?? 0
-        return Button { selectedProjectId = id } label: {
-            HStack(spacing: 6) {
-                if project != nil { ProjectDot(id: id) }
-                Text(project?.name ?? "全部")
-                Text("\(count)").monospacedDigit()
-            }
-        }.buttonStyle(ChipButtonStyle(selected: selectedProjectId == id))
-    }
-
-    private func daySection(_ group: DayGroup) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text(dayHeading(group.day))
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(Theme.ink2)
-                if group.items.count > 1 {
-                    Text("\(group.items.count) 项")
-                        .font(.system(size: 11.5).monospacedDigit())
-                        .foregroundStyle(Theme.ink3)
-                }
-                Spacer()
-            }
-            .padding(.horizontal, 4)
-
-            VStack(spacing: 0) {
-                ForEach(Array(group.items.enumerated()), id: \.element.id) { index, item in
-                    if index > 0 {
-                        Divider().overlay(Theme.ruleSoft).padding(.leading, 14)
-                    }
-                    row(item)
-                }
-            }
-            .background(Theme.sheet, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.ruleSoft))
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        }
-    }
-
-    private func row(_ item: Requirement) -> some View {
-        let hovered = hoveredId == item.id
-        return Button {
-            select(item.id)
-            dismiss()
-        } label: {
-            HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(item.title)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(Theme.ink)
+        let date = String(requirement.effectiveReleaseDate.dropFirst(5)) + " 上线"
+        VStack(alignment: .leading, spacing: 8) {
+            Text(requirement.title)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Theme.ink)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            if !requirement.branchName.isEmpty {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.triangle.branch")
+                        .font(.system(size: 10))
+                    Text(requirement.branchName)
+                        .font(.system(size: 11.5, design: .monospaced))
                         .lineLimit(1)
-                    HStack(spacing: 6) {
-                        if selectedProjectId == 0 {
-                            ProjectDot(id: item.projectId)
-                            Text(item.projectName)
-                                .font(.system(size: 12))
-                                .foregroundStyle(Theme.ink2)
-                                .lineLimit(1)
-                                .fixedSize()
-                        }
-                        if !item.branchName.isEmpty {
-                            if selectedProjectId == 0 {
-                                Text("·").font(.system(size: 12)).foregroundStyle(Theme.ink3)
-                            }
-                            Text(item.branchName)
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(Theme.ink3)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                    }
+                        .truncationMode(.middle)
                 }
-                Spacer(minLength: 8)
-                if item.reworkCommits > 0 {
+                .foregroundStyle(Theme.ink3)
+            }
+            Spacer(minLength: 0)
+            HStack(spacing: 6) {
+                Label(date, systemImage: "checkmark.circle.fill")
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(Theme.moss)
+                    .lineLimit(1)
+                    .fixedSize()
+                Spacer(minLength: 4)
+                if requirement.reworkCommits > 0 {
                     Text("有新提交")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Theme.amber)
                         .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
+                        .frame(height: 18)
                         .background(Theme.amberSoft, in: Capsule())
                         .fixedSize()
+                } else if requirement.isFix && !requirement.title.contains("修复") {
+                    Text("修复")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.ink2)
+                        .padding(.horizontal, 7)
+                        .frame(height: 18)
+                        .background(Theme.sunk, in: Capsule())
+                        .fixedSize()
                 }
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(hovered ? Theme.ink2 : Theme.ink3)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(hovered ? Theme.sunk : Theme.sheet)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .animation(.easeOut(duration: 0.12), value: hovered)
-        .onHover { inside in
-            if inside { hoveredId = item.id } else if hovered { hoveredId = nil }
-        }
+        .padding(13)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.sheet)
+                .shadow(color: .black.opacity(hovering || selected ? 0.09 : 0.04), radius: hovering || selected ? 10 : 3, y: hovering || selected ? 4 : 1)
+        )
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder(selected ? Theme.accent : Color.black.opacity(0.04), lineWidth: selected ? 1.5 : 1))
+        .animation(.easeOut(duration: 0.15), value: hovering)
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
     }
 }
 

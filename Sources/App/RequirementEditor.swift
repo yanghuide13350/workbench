@@ -508,23 +508,18 @@ struct ReleaseNoteSheet: View {
     @State private var error: String?
     @State private var generating = false
     @State private var aiReady = false
-    @State private var edition = ReleaseNotes.Edition.brief
-
-    private var savedText: String { edition == .brief ? note?.content ?? "" : note?.detail ?? "" }
+    private var savedText: String { note?.content ?? "" }
 
     var body: some View {
         DialogFrame(symbol: "doc.text.fill", title: "上线说明",
                     subtitle: note.map { "\($0.projectName) · \($0.branchName)" },
                     tint: Theme.moss, soft: Theme.mossSoft, width: 580) {
             VStack(alignment: .leading, spacing: 10) {
-                Picker("版本", selection: Binding(get: { edition }, set: { next in
-                    guard next != edition, persist() else { return }
-                    edition = next
-                    content = savedText
-                    if content.isEmpty && aiReady { generate() }
-                })) {
-                    ForEach(ReleaseNotes.Edition.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden().disabled(generating)
+                if let note {
+                    Text("仓库：" + (note.repositoryName.isEmpty ? note.projectName : note.repositoryName))
+                        .font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.ink)
+                        .textSelection(.enabled)
+                }
                 if note?.fallback == true {
                     Label("本说明依据需求和变更记录整理，未使用源码差异。", systemImage: "info.circle")
                         .font(.caption).foregroundStyle(Theme.amber)
@@ -539,15 +534,15 @@ struct ReleaseNoteSheet: View {
                     }
                 }
                 .frame(height: 260).background(Theme.sunk, in: RoundedRectangle(cornerRadius: 10))
-                Text(aiReady ? "正文可直接修改，保存后保留 14 天。" : "可手动填写正文；在设置中配置 AI 后可自动生成。")
+                Text(aiReady ? "复制时包含仓库名。正文可编辑，保存后保留 14 天。" : "可手动填写正文；在设置中配置 AI 后可自动生成。")
                     .font(.caption).foregroundStyle(Theme.ink3)
                 if let error { Text(error).font(.caption).foregroundStyle(Theme.urgent) }
             }.padding(24)
         } footer: {
             Button {
-                guard persist() else { return }
+                guard persist(), let note else { return }
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(content, forType: .string)
+                NSPasteboard.general.setString(note.copyText, forType: .string)
                 model.show("上线说明已复制")
             } label: { Label("复制", systemImage: "doc.on.doc") }
                 .buttonStyle(PrimaryButtonStyle(large: true)).disabled(generating || content.isEmpty)
@@ -580,7 +575,7 @@ struct ReleaseNoteSheet: View {
         guard let store = model.store, let note, !generating else { return true }
         guard content != savedText else { return true }
         do {
-            try ReleaseNotes.save(store: store, id: noteId, revision: note.revision, content: content, edition: edition)
+            try ReleaseNotes.save(store: store, id: noteId, revision: note.revision, content: content)
             try reload(store)
             content = savedText
             return true
@@ -591,11 +586,11 @@ struct ReleaseNoteSheet: View {
         guard let store = model.store, !generating, persist() else { return }
         generating = true
         error = nil
-        let id = noteId, version = edition
+        let id = noteId
         Task {
             defer { generating = false }
             do {
-                _ = try await Task.detached { try ReleaseNotes.generate(store: store, id: id, edition: version) }.value
+                _ = try await Task.detached { try ReleaseNotes.generate(store: store, id: id) }.value
                 try reload(store)
                 content = savedText
             } catch { self.error = error.localizedDescription }

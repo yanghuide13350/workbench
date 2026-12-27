@@ -33,14 +33,25 @@ enum Worklog {
 
     /// 任意日期范围（含首尾两天）里本人的提交，所有项目一起查。
     static func range(from startKey: String, through endKey: String, projects: [Project], author: String, label: String? = nil) -> Month {
-        var result = Month(key: label ?? "\(startKey)~\(endKey)")
+        let result = Month(key: label ?? "\(startKey)~\(endKey)")
         guard let start = Clock.date(fromKey: startKey), let last = Clock.date(fromKey: endKey),
               let end = Clock.calendar.date(byAdding: .day, value: 1, to: last) else { return result }
+        return read(projects: projects, author: author, key: result.key, start: start, end: end)
+    }
+
+    static func history(projects: [Project], author: String) -> Month {
+        read(projects: projects, author: author, key: "history", start: nil,
+             end: Clock.calendar.date(byAdding: .day, value: 1, to: Clock.calendar.startOfDay(for: Date()))!)
+    }
+
+    private static func read(projects: [Project], author: String, key: String, start: Date?, end: Date) -> Month {
+        var result = Month(key: key)
+        let since = start.map { ["--since-as-filter=" + Clock.stamp($0)] } ?? []
         let outputs = ConcurrentMap.run(projects) { project -> Result<String, Error> in
             Result {
                 try Git.output(project.path, ["log", "--branches", "--remotes", "--no-merges",
-                                              "--since-as-filter=" + Clock.stamp(start), "--until=" + Clock.stamp(end),
-                                              "--format=%H%x00%an%x00%cI%x00%P%x00%B%x00"], timeout: 60)
+                                              "--fixed-strings", "--author=" + author, "--until=" + Clock.stamp(end),
+                                              "--format=%H%x00%an%x00%ct%x00%B%x00"] + since, timeout: 60)
             }
         }
         var seen = Set<String>()
@@ -51,11 +62,13 @@ enum Worklog {
             case .success(let text):
                 let fields = text.components(separatedBy: "\0")
                 var offset = 0
-                while offset + 5 <= fields.count - 1 {
+                while offset + 4 <= fields.count - 1 {
                     let sha = fields[offset].trimmingCharacters(in: .whitespacesAndNewlines)
-                    let name = fields[offset + 1], stamp = fields[offset + 2], message = fields[offset + 4]
-                    offset += 5
-                    guard name == author, let date = Clock.parseISO(stamp), date >= start, date < end else { continue }
+                    let name = fields[offset + 1], stamp = fields[offset + 2], message = fields[offset + 3]
+                    offset += 4
+                    guard name == author, let seconds = TimeInterval(stamp) else { continue }
+                    let date = Date(timeIntervalSince1970: seconds)
+                    guard date >= (start ?? .distantPast), date < end else { continue }
                     guard seen.insert(project.path + sha).inserted else { continue }
                     result.commits.append(Commit(sha: sha, committedAt: date, day: Clock.dayKey(date),
                                                  message: message.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -66,6 +79,27 @@ enum Worklog {
         result.commits.sort { ($0.committedAt, $0.projectId, $0.sha) > ($1.committedAt, $1.projectId, $1.sha) }
         for commit in result.commits { result.daily[commit.day, default: 0] += 1 }
         return result
+    }
+
+    struct SearchIndex: Sendable {
+        private let entries: [(Commit, String)]
+
+        init(_ commits: [Commit]) {
+            entries = commits.map { ($0, Self.normalize($0.projectName + " " + $0.message) + " " + $0.sha) }
+        }
+
+        // 从报工系统粘贴时，项目名空格、换行和列表符号可能发生变化。
+        private static func normalize(_ text: String) -> String {
+            String(text.lowercased().filter { $0.isLetter || $0.isNumber })
+        }
+
+        func matches(_ query: String) -> [Commit] {
+            let terms = query.split(whereSeparator: { $0.isWhitespace }).map { Self.normalize(String($0)) }.filter { !$0.isEmpty }
+            guard !terms.isEmpty else { return [] }
+            return entries.compactMap { commit, content in
+                terms.allSatisfy { content.contains($0) } ? commit : nil
+            }
+        }
     }
 
     /// 一天的报工文本：和旧版格式一样，按项目分组，每条是完整的提交信息。

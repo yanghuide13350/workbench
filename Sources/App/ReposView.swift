@@ -480,90 +480,66 @@ struct DeleteBranchesSheet: View {
     @State private var results: [Branches.DeleteOutcome] = []
 
     var body: some View {
+        if results.isEmpty {
+            confirmation
+        } else {
+            BranchDeletionResult(results: results)
+        }
+    }
+
+    private var confirmation: some View {
         let withRemote = branches.filter { $0.remoteOid != nil }.count
         let localOnly = branches.filter { $0.localOid != nil }.count
-        DialogFrame(symbol: "trash.fill", title: "删除 \(branches.count) 个分支", subtitle: "删之前每个都会重新核对一遍，都会留恢复点",
+        return DialogFrame(symbol: "trash.fill", title: "删除 \(branches.count) 个分支", subtitle: "删之前每个都会重新核对一遍，都会留恢复点",
                     tint: Theme.urgent, soft: Theme.urgentSoft, width: 560) {
             VStack(alignment: .leading, spacing: 16) {
-                if results.isEmpty {
-                    Segmented(options: [(Branches.Scope.local, "只删本地（\(localOnly) 个有本地）"), (.all, "本地和远端（\(withRemote) 个有远端）")], selection: $scope)
-                    let watching = branches.filter { $0.category == .watching }.count
-                    if watching > 0 {
-                        Label("其中 \(watching) 个刚上线还在观察期，确定线上没问题、不会再在原分支上修了再删", systemImage: "exclamationmark.triangle.fill")
-                            .font(.system(size: 12.5)).foregroundStyle(Theme.amber).fixedSize(horizontal: false, vertical: true)
-                    }
-                    Text(scope == .local ? "只删本机的分支，origin 上的不动。只有远端的分支会跳过。"
-                                         : "同时删除 origin 上的同名分支。远端用提交租约删，服务器上的分支变了就拒绝。")
-                        .font(.system(size: 12.5)).foregroundStyle(Theme.ink2).fixedSize(horizontal: false, vertical: true)
-                    let leftBehind = branches.filter { $0.localOid != nil && $0.remoteOid != nil }.count
-                    if scope == .local && leftBehind > 0 {
-                        Label("其中 \(leftBehind) 个 origin 上也有，只删本地的话，删完它们还会留在列表里，显示成「仅远端」。要一起删就选「本地和远端」",
-                              systemImage: "info.circle.fill")
-                            .font(.system(size: 12.5)).foregroundStyle(Theme.amber).fixedSize(horizontal: false, vertical: true)
-                    }
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(branches) { branch in
-                                HStack {
-                                    Text(branch.name).font(.system(size: 12.5, design: .monospaced)).lineLimit(1)
-                                    Spacer()
-                                    if scope == .local && branch.localOid != nil && branch.remoteOid != nil {
-                                        Text("远端会留下").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.amber)
-                                    } else if scope == .local && branch.localOid == nil {
-                                        Text("只有远端，跳过").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.ink3)
-                                    }
-                                    Text(branch.projectName).font(.system(size: 11.5)).foregroundStyle(Theme.ink3)
+                Segmented(options: [(Branches.Scope.local, "只删本地（\(localOnly) 个有本地）"), (.all, "本地和远端（\(withRemote) 个有远端）")], selection: $scope)
+                let watching = branches.filter { $0.category == .watching }.count
+                if watching > 0 {
+                    Label("其中 \(watching) 个刚上线还在观察期，确定线上没问题、不会再在原分支上修了再删", systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12.5)).foregroundStyle(Theme.amber).fixedSize(horizontal: false, vertical: true)
+                }
+                Text(scope == .local ? "只删本机的分支，origin 上的不动。只有远端的分支会跳过。"
+                                     : "同时删除 origin 上的同名分支。远端用提交租约删，服务器上的分支变了就拒绝。")
+                    .font(.system(size: 12.5)).foregroundStyle(Theme.ink2).fixedSize(horizontal: false, vertical: true)
+                let leftBehind = branches.filter { $0.localOid != nil && $0.remoteOid != nil }.count
+                if scope == .local && leftBehind > 0 {
+                    Label("其中 \(leftBehind) 个 origin 上也有，只删本地的话，删完它们还会留在列表里，显示成「仅远端」。要一起删就选「本地和远端」",
+                          systemImage: "info.circle.fill")
+                        .font(.system(size: 12.5)).foregroundStyle(Theme.amber).fixedSize(horizontal: false, vertical: true)
+                }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(branches) { branch in
+                            HStack {
+                                Text(branch.name).font(.system(size: 12.5, design: .monospaced)).lineLimit(1)
+                                Spacer()
+                                if scope == .local && branch.localOid != nil && branch.remoteOid != nil {
+                                    Text("远端会留下").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.amber)
+                                } else if scope == .local && branch.localOid == nil {
+                                    Text("只有远端，跳过").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.ink3)
                                 }
+                                Text(branch.projectName).font(.system(size: 11.5)).foregroundStyle(Theme.ink3)
                             }
                         }
-                        .padding(12)
                     }
-                    .frame(height: 150)
-                    .background(Theme.sunk, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    FormField("输入 \(branches.count) 确认") { TextField("", text: $typed).fieldBox() }
-                    if running {
-                        ProgressView(value: Double(progress), total: Double(branches.count))
-                        Text("正在删除 \(progress)/\(branches.count)…").font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
-                    }
-                } else {
-                    let ok = results.filter(\.ok)
-                    Label("删了 \(ok.count) 个" + (results.count > ok.count ? "，\(results.count - ok.count) 个没删" : ""),
-                          systemImage: ok.count == results.count ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .font(.system(size: 15, weight: .semibold)).foregroundStyle(ok.count == results.count ? Theme.moss : Theme.amber)
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(results.filter { !$0.ok }, id: \.branchId) { result in
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(result.project.name + " · " + result.name).font(.system(size: 12.5, design: .monospaced))
-                                    Text(result.message).font(.system(size: 12)).foregroundStyle(Theme.urgent)
-                                }
-                            }
-                            let kept = results.filter { $0.ok && $0.remoteLeft }
-                            if !kept.isEmpty {
-                                Text("这 \(kept.count) 个只删了本地，origin 上的同名分支还在，所以列表里还会看到它们（显示成「仅远端」）：")
-                                    .font(.system(size: 12.5)).foregroundStyle(Theme.ink2).fixedSize(horizontal: false, vertical: true)
-                                ForEach(kept, id: \.branchId) { Text($0.project.name + " · " + $0.name).font(.system(size: 12.5, design: .monospaced)).foregroundStyle(Theme.amber) }
-                                Text("确定远端也不要了，勾上它们再删一次，选「本地和远端」。").font(.system(size: 12.5)).foregroundStyle(Theme.ink2)
-                            }
-                            if results.allSatisfy(\.ok) { Text("删错了可以在回收站里恢复。").font(.system(size: 12.5)).foregroundStyle(Theme.ink2) }
-                        }
-                        .padding(12)
-                    }
-                    .frame(height: 180)
-                    .background(Theme.sunk, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .padding(12)
+                }
+                .frame(height: 150)
+                .background(Theme.sunk, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                FormField("输入 \(branches.count) 确认") { TextField("", text: $typed).fieldBox() }
+                if running {
+                    ProgressView(value: Double(progress), total: Double(branches.count))
+                    Text("正在删除 \(progress)/\(branches.count)…").font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
                 }
             }
             .padding(24)
         } footer: {
             Spacer()
-            if results.isEmpty {
-                Button("取消") { dismiss() }.buttonStyle(SecondaryButtonStyle(large: true)).disabled(running).keyboardShortcut(.cancelAction)
-                Button("删除") { Task { await run() } }
-                    .buttonStyle(PrimaryButtonStyle(danger: true, large: true))
-                    .disabled(running || typed.trimmingCharacters(in: .whitespaces) != String(branches.count))
-            } else {
-                Button("完成") { dismiss() }.buttonStyle(PrimaryButtonStyle(large: true)).keyboardShortcut(.defaultAction)
-            }
+            Button("取消") { dismiss() }.buttonStyle(SecondaryButtonStyle(large: true)).disabled(running).keyboardShortcut(.cancelAction)
+            Button("删除") { Task { await run() } }
+                .buttonStyle(PrimaryButtonStyle(danger: true, large: true))
+                .disabled(running || typed.trimmingCharacters(in: .whitespaces) != String(branches.count))
         }
         .interactiveDismissDisabled(running)
     }
@@ -589,6 +565,58 @@ struct DeleteBranchesSheet: View {
         running = false
         finished(Set(outcomes.filter(\.ok).map(\.branchId)))
         await model.loadBranches()
+    }
+}
+
+private struct BranchDeletionResult: View {
+    @Environment(\.dismiss) private var dismiss
+    let results: [Branches.DeleteOutcome]
+
+    var body: some View {
+        let failed = results.filter { !$0.ok }
+        let kept = results.filter { $0.ok && $0.remoteLeft }
+        let deleted = results.count - failed.count
+        let title = failed.isEmpty ? "已删除 \(deleted) 个分支" : "已删除 \(deleted) 个分支，\(failed.count) 个未删除"
+        DialogFrame(symbol: failed.isEmpty ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
+                    title: title, tint: failed.isEmpty ? Theme.moss : Theme.amber,
+                    soft: failed.isEmpty ? Theme.mossSoft : Theme.amberSoft) {
+            VStack(alignment: .leading, spacing: 16) {
+                if !failed.isEmpty || !kept.isEmpty {
+                    let details = VStack(alignment: .leading, spacing: 6) {
+                        ForEach(failed, id: \.branchId) { result in
+                            Text(result.project.name + " · " + result.name).font(.system(size: 12.5, design: .monospaced))
+                            Text(result.message).foregroundStyle(Theme.urgent)
+                        }
+                        if !kept.isEmpty {
+                            Text("以下 \(kept.count) 个分支只删除了本地版本，列表中仍会显示为「仅远端」。")
+                            ForEach(kept, id: \.branchId) {
+                                Text($0.project.name + " · " + $0.name).font(.system(size: 12.5, design: .monospaced)).foregroundStyle(Theme.amber)
+                            }
+                            Text("如需删除 origin 上的同名分支，请重新勾选并选择「本地和远端」。")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(12)
+                    ViewThatFits(in: .vertical) {
+                        details
+                        ScrollView { details }.frame(height: 180)
+                    }
+                    .frame(maxHeight: 180)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .background(Theme.sunk, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                if deleted > 0 {
+                    Label("可在回收站中将已删除的分支恢复到本地。", systemImage: "arrow.uturn.backward.circle")
+                }
+            }
+            .font(.system(size: 12.5)).foregroundStyle(Theme.ink2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(24)
+        } footer: {
+            Spacer()
+            Button("完成") { dismiss() }.buttonStyle(PrimaryButtonStyle(large: true)).keyboardShortcut(.defaultAction)
+        }
     }
 }
 

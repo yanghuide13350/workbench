@@ -51,7 +51,7 @@ final class AppModel {
         do {
             store = try Store()
             // 助手的对话记录过了保留期就删
-            if let store { AgentJournal.purge(store); try? ReleaseNotes.pruneExpired(store: store) }
+            if let store { AgentJournal.purge(store); try? ReleaseNotes.pruneExpired(store: store); _ = try? store.pruneExpiredClosed() }
         } catch {
             startupError = error.localizedDescription
         }
@@ -91,6 +91,7 @@ final class AppModel {
         let result = await Task.detached(priority: .userInitiated) { () -> Result<Snapshot, Error> in
             Result {
                 try? ReleaseNotes.pruneExpired(store: store)
+                _ = try? store.pruneExpiredClosed()
                 return try Snapshot.load(store)
             }
         }.value
@@ -101,7 +102,12 @@ final class AppModel {
             projects = snapshot.projects
             summary = snapshot.summary
             month = snapshot.month
-            if read == requirementRead { requirements = snapshot.requirements }
+            if read == requirementRead {
+                requirements = snapshot.requirements
+                if let id = selectedRequirementId, !requirements.contains(where: { $0.id == id }) {
+                    selectedRequirementId = nil
+                }
+            }
             refreshError = (snapshot.summary.errors + snapshot.month.errors).first
             lastRefresh = Date()
             rebuildToday()
@@ -149,11 +155,17 @@ final class AppModel {
         requirementRead += 1
         let read = requirementRead
         let projects = self.projects
-        let result = await Task.detached { Result { try store.requirements(projects: projects) } }.value
+        let result = await Task.detached {
+            _ = try? store.pruneExpiredClosed()
+            return Result { try store.requirements(projects: projects) }
+        }.value
         guard read == requirementRead else { return }
         switch result {
         case .success(let items):
             requirements = items
+            if let id = selectedRequirementId, !requirements.contains(where: { $0.id == id }) {
+                selectedRequirementId = nil
+            }
             rebuildToday()
             if notify { show("需求状态已刷新") }
         case .failure(let error):

@@ -261,6 +261,26 @@ expectError("进行中的需求") {
 let linkedRows = try store.db.query("SELECT id FROM requirements WHERE title=?", [existingDraft.title])
 check(linkedRows.map { $0.str("id") } == [linked.id], "重试新建只保留已关联的需求")
 
+// 8.2 已关闭满 7 天彻底删除（级联清理变更记录，不影响进行中和已上线）
+do {
+    let temp = try store.saveRequirement(RequirementDraft(projectId: project.id, title: "即将清理的关闭需求", releaseDate: Clock.dayKey(WorkCalendar.suggestedRelease(afterDays: 0))))
+    try store.close(try requirement(temp.id), as: .paused)
+    let hasReq = !(try store.db.query("SELECT 1 FROM requirements WHERE id=?", [temp.id])).isEmpty
+    let hasEvents = !(try store.db.query("SELECT 1 FROM requirement_events WHERE requirement_id=?", [temp.id])).isEmpty
+    check(hasReq && hasEvents, "刚关闭的需求和变更记录存在")
+    let freshRemoved = try store.pruneExpiredClosed(days: 7)
+    let stillExists = !(try store.db.query("SELECT 1 FROM requirements WHERE id=?", [temp.id])).isEmpty
+    check(freshRemoved == 0 && stillExists, "未满 7 天的已关闭需求保留")
+    let oldStamp = Clock.stamp(Clock.calendar.date(byAdding: .day, value: -8, to: Date())!)
+    try store.db.execute("UPDATE requirements SET closed_at=? WHERE id=?", [oldStamp, temp.id])
+    let removed = try store.pruneExpiredClosed(days: 7)
+    let reqGone = (try store.db.query("SELECT 1 FROM requirements WHERE id=?", [temp.id])).isEmpty
+    let eventsGone = (try store.db.query("SELECT 1 FROM requirement_events WHERE requirement_id=?", [temp.id])).isEmpty
+    let openKept = !(try store.db.query("SELECT 1 FROM requirements WHERE id=?", [linked.id])).isEmpty
+    let shippedKept = !(try store.db.query("SELECT 1 FROM requirements WHERE id=?", [saved.id])).isEmpty
+    check(removed >= 1 && reqGone && eventsGone && openKept && shippedKept, "满 7 天的已关闭需求及记录彻底删除，其他需求保留")
+}
+
 // 8.5 切分支
 check(Checkout.currentBranch(work) == "master", "现在在 master 上")
 check((try? Checkout.check(project, branch: "feature/b")) == .ready, "干净的工作区可以直接切")
@@ -353,6 +373,17 @@ let range = Worklog.range(from: Clock.addDays(Clock.dayKey(), -2), through: Cloc
 check(range.errors.isEmpty && !range.commits.isEmpty, "按日期范围能查到提交")
 let multi = Worklog.reportText(days: Array(Set(range.commits.map(\.day))).sorted(), commits: range.commits)
 check(multi.contains("【测试项目】") && multi.contains("周"), "多天报工带日期和项目：\(multi.prefix(40))")
+let historyLog = Worklog.history(projects: [freshProject], author: "测试员")
+check(Set(range.commits).isSubset(of: Set(historyLog.commits)) && historyLog.errors.isEmpty, "历史搜索与按天读取的提交一致")
+let searchItem = Worklog.Commit(sha: "abc12345", committedAt: Date(), day: "2026-11-26",
+    message: "feat(运维详情): 新增状态、优化排版\n\n- 同步状态（statusDesc）\n- 补充测试",
+    projectId: 1, projectName: "测试  b2b")
+let searchIndex = Worklog.SearchIndex([searchItem] + historyLog.commits)
+check(searchIndex.matches("【【测试 b2b】\nfeat(运维详情)：新增状态、优化排版\n- 同步状态（statusDesc）\n- 补充测试】") == [searchItem], "整条报工可跨行搜索，忽略格式差异")
+check(searchIndex.matches("STATUSdesc 运维详情") == [searchItem], "标题和正文可组合搜索")
+check(searchIndex.matches("ABC12345").contains(searchItem), "按提交号查找")
+check(searchIndex.matches("【】 - ").isEmpty && searchIndex.matches("运维详情 不存在的关键词").isEmpty, "空查询和未命中不返回提交")
+
 
 // 12. 项目管理
 let second = root + "/second"
@@ -598,9 +629,16 @@ do {
     let id = try ReleaseNotes.open(store: store, requirement: original)
     check(id == shipped.releaseNoteId, "同一上线点复用已编辑说明")
     let note = try ReleaseNotes.notes(store: store, id: id)[0]
-    try ReleaseNotes.save(store: store, id: id, revision: note.revision, content: "核对业务细节", edition: .detailed)
-    let editions = try ReleaseNotes.notes(store: store, id: id)[0]
-    check(editions.content == "1. 新增导出" && editions.detail == "核对业务细节", "两档正文独立保存")
+    check(note.copyText == "仓库：origin\n1. 新增导出", "复制包含实际仓库名和已保存正文")
+    check(ReleaseNotes.formattedItems("员工信息支持维护科室。") == "员工信息支持维护科室。", "单项直接写一句")
+    check(ReleaseNotes.formattedItems("1. 支持红冲\n\n- 支持上传资料") == "1. 支持红冲\n2. 支持上传资料", "多项统一编号")
+    check(ReleaseNotes.formattedItems("体验优化\n按钮调整") == nil && ReleaseNotes.formattedItems("甲\n乙\n丙\n丁\n戊") == nil, "拒绝分类和冗长清单")
+    try store.db.execute("UPDATE release_notes SET content='',detail_content='旧稿' WHERE id=?", [id])
+    let legacy = try ReleaseNotes.notes(store: store, id: id)[0]
+    check(legacy.content == "旧稿", "仅存详细正文时仍可编辑旧稿")
+    try ReleaseNotes.save(store: store, id: id, revision: legacy.revision, content: "仓库：origin\n新稿")
+    let edited = try ReleaseNotes.notes(store: store, id: id)[0]
+    check(edited.copyText == "仓库：origin\n新稿", "手动带仓库名时不重复复制")
     try store.db.execute("UPDATE release_notes SET updated_at=datetime('now','-15 days') WHERE id=?", [id])
     let expired = try ReleaseNotes.notes(store: store, id: id)
     check(expired.isEmpty, "过期缓存即刻对查询不可见")

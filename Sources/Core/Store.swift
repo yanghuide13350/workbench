@@ -254,6 +254,25 @@ final class Store: @unchecked Sendable {
         }
     }
 
+    static let closedRetentionDays = 7
+
+    /// 彻底删除关闭满指定天数的需求（连同级联的变更记录与额外分支关联）。
+    @discardableResult
+    func pruneExpiredClosed(days: Int = Store.closedRetentionDays, now: Date = Date()) throws -> Int {
+        guard days >= 0, let cutoff = Clock.calendar.date(byAdding: .day, value: -days, to: now) else { return 0 }
+        return try db.transaction {
+            let rows = try db.query("SELECT id,closed_at,updated_at FROM requirements WHERE closed_state<>''")
+            var removed = 0
+            for row in rows {
+                let raw = row.str("closed_at").isEmpty ? row.str("updated_at") : row.str("closed_at")
+                guard let closedDate = Clock.parseISO(raw) ?? Clock.date(fromKey: raw), closedDate < cutoff else { continue }
+                try db.execute("DELETE FROM requirements WHERE id=?", [row.str("id")])
+                removed += db.changes
+            }
+            return removed
+        }
+    }
+
     func acknowledgeReminder(_ requirement: Requirement) throws {
         try db.execute("UPDATE requirements SET reminder_ack_for=? WHERE id=?", [requirement.remindAt, requirement.id])
     }
