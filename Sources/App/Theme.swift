@@ -271,12 +271,13 @@ struct IconTile: View {
     let tint: Color
     let soft: Color
     var size: CGFloat = 34
+    var cornerRatio: CGFloat = 0.3
     var body: some View {
         Image(systemName: symbol)
             .font(.system(size: size * 0.42, weight: .semibold))
             .foregroundStyle(tint)
             .frame(width: size, height: size)
-            .background(soft, in: RoundedRectangle(cornerRadius: size * 0.3, style: .continuous))
+            .background(soft, in: RoundedRectangle(cornerRadius: size * cornerRatio, style: .continuous))
     }
 }
 

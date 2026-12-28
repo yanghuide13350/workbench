@@ -734,5 +734,298 @@ do {
     expectError("接口地址不对") { _ = try AI.request(draft) }
 }
 
+// 自定义工作导航：URL 校验、Git remote 转换、Infinity/书签/文本导入、测试生产自动合并、Store CRUD
+do {
+    check(QuickLink.normalizedURL("example.com/a") == "https://example.com/a", "无协议域名自动补 https")
+    check(QuickLink.normalizedURL("http://127.0.0.1:8080/home") == "http://127.0.0.1:8080/home", "保留 http 和端口")
+    check(QuickLink.normalizedURL("javascript:alert(1)") == nil && QuickLink.normalizedURL("file:///etc/passwd") == nil, "拒绝危险协议")
+    check(QuickLink.normalizedURL("https://user:pass@example.com") == nil && QuickLink.normalizedURL("https://user@example.com") == nil, "拒绝包含明文账号密码的网址")
+    check(QuickLink.containsCredentials("https://user:pass@example.com") && !QuickLink.containsCredentials("https://example.com"), "准确识别明文凭据")
+
+    check(LinkImporter.webURL(fromGitRemote: "git@git.example.com:team/web-app.git") == "https://git.example.com/team/web-app", "SCP SSH remote 转网页地址")
+    check(LinkImporter.webURL(fromGitRemote: "ssh://git@git.example.com:2222/team/api.git") == "https://git.example.com/team/api", "ssh:// remote 转网页地址")
+    check(LinkImporter.webURL(fromGitRemote: "https://user:token@git.example.com/team/core.git") == "https://git.example.com/team/core", "HTTPS remote 去除账号和密码")
+
+    let infinityJSON = """
+    {"data":{"site":{"sites":[[
+        {"name":"运营（测试）","target":"https://ops-test.example.com","bgColor":"#f97316","type":"web"},
+        {"name":"运营（生产）","target":"https://ops.example.com","bgColor":"#f97316","type":"web"},
+        {"name":"Portal·测试","target":"https://portal-test.example.com","type":"web"},
+        {"name":"Portal·生产","target":"https://portal.example.com","type":"web"},
+        {"name":"应用商店","target":"chrome://apps","type":"app"},
+        {"name":"前端仓库","children":[{"name":"示例仓库","target":"https://git.example.com/team/sample","type":"web"}]}
+    ]]}}}
+    """.data(using: .utf8)!
+    let parsedInfinity = LinkImporter.parseInfinity(infinityJSON)
+    check(parsedInfinity.count == 5, "Infinity 解析提取合法站点并忽略非 http app")
+    let mergedInfinity = LinkImporter.mergeEnvironmentPairs(parsedInfinity)
+    check(mergedInfinity.count == 3, "成对测试/生产自动合并为双环境")
+    let ops = mergedInfinity.first { $0.title == "运营" }
+    check(ops?.isDualEnv == true && ops?.url == "https://ops-test.example.com" && ops?.prodUrl == "https://ops.example.com", "合并保留测试与生产地址")
+
+    let html = """
+    <DL><H3>研发平台</H3><DL>
+      <DT><A HREF="https://ci.example.com/?a=1&amp;b=2">持续集成 &amp; 部署</A>
+    </DL></DL>
+    """
+    let bookmarks = LinkImporter.parseBookmarksHTML(html)
+    check(bookmarks.count == 1 && bookmarks[0].groupName == "研发平台" && bookmarks[0].title == "持续集成 & 部署" && bookmarks[0].url == "https://ci.example.com/?a=1&b=2", "HTML 书签保留目录并反转义实体")
+
+    let textSample = """
+    [报工系统](https://worklog.example.com)
+    监控面板：https://monitor.example.com
+    https://wiki.example.com
+    """
+    let textItems = LinkImporter.parseText(textSample)
+    check(textItems.count == 3 && textItems[0].title == "报工系统" && textItems[1].title == "监控面板", "文本批量解析支持 Markdown / 冒号 / 纯 URL")
+
+    let savedId = try store.saveLink(QuickLinkDraft(title: "报工入口", groupName: "常用工具", url: "https://worklog.example.com", pinned: true))
+    let linksAfterCreate = try store.links()
+    check(linksAfterCreate.contains { $0.id == savedId && $0.pinned }, "新建网址并置顶持久化")
+    try store.setLinkPinned(savedId, pinned: false)
+    let linksAfterUnpin = try store.links()
+    check(linksAfterUnpin.first { $0.id == savedId }?.pinned == false, "取消置顶生效")
+    let marked = LinkImporter.markDuplicates(textItems, existing: linksAfterUnpin)
+    check(marked.first { $0.url == "https://worklog.example.com" }?.isDuplicate == true, "重复网址自动标记")
+    let importedCount = try store.importLinks(marked)
+    check(importedCount == 2, "批量导入跳过重复项")
+    try store.renameLinkGroup(from: "常用工具", to: "日常入口")
+    let linksAfterRename = try store.links()
+    check(linksAfterRename.first { $0.id == savedId }?.groupName == "日常入口" && store.linkGroups().contains("日常入口"), "分组重命名同步更新组内网址")
+
+    // 生产在前、测试在后也能正确合并，且保留原始自定义分组
+    let reversedMerged = LinkImporter.mergeEnvironmentPairs([
+        ImportCandidate(title: "云控制台·生产", groupName: "示例分组", url: "https://cloud.example.com"),
+        ImportCandidate(title: "云控制台·测试", groupName: "示例分组", url: "https://cloud-test.example.com"),
+    ])
+    check(reversedMerged.count == 1 && reversedMerged[0].isDualEnv && reversedMerged[0].groupName == "示例分组"
+          && reversedMerged[0].url == "https://cloud-test.example.com" && reversedMerged[0].prodUrl == "https://cloud.example.com",
+          "生产在前时也能合并成双环境并保留原分组")
+
+    // 不同分组的同名系统禁止误合并
+    let crossGroup = LinkImporter.mergeEnvironmentPairs([
+        ImportCandidate(title: "运营（测试）", groupName: "公司甲", url: "https://a-test.example.com"),
+        ImportCandidate(title: "运营（生产）", groupName: "公司乙", url: "https://b-prod.example.com"),
+    ])
+    check(crossGroup.count == 2, "不同分组的同名系统不会误合并")
+
+    // 库里已有单环境地址时，导入包含该地址的双环境条目应标记为补充环境，执行导入后补全缺失的一端
+    let prodOnlyId = try store.saveLink(QuickLinkDraft(title: "仅生产规范化", groupName: "业务系统", url: "", prodUrl: "https://only-prod.example.com", projectIds: [project.id]))
+    let afterProdOnly = try store.links().first { $0.id == prodOnlyId }
+    check(afterProdOnly?.url == "https://only-prod.example.com" && afterProdOnly?.prodUrl.isEmpty == true && afterProdOnly?.projectIds == [project.id],
+          "仅填生产地址自动规范化到主地址并保存项目关联")
+    let dupDual = LinkImporter.markDuplicates([
+        ImportCandidate(title: "仅生产规范化", groupName: "业务系统", url: "https://only-prod-test.example.com", prodUrl: "https://only-prod.example.com")
+    ], existing: try store.links())
+    check(dupDual.first?.isSupplement == true && dupDual.first?.selected == true, "双环境仅一端存在时标记为补充环境")
+    var other = dupDual[0]
+    other.groupName = "另一家公司"
+    var conflict = LinkImporter.markDuplicates([other], existing: try store.links())[0]
+    check(!conflict.selected && conflict.conflictTarget?.id == prodOnlyId, "跨分组补充环境必须单独确认")
+    conflict.selected = true
+    expectError("重新预览") { _ = try store.importLinks([conflict]) }
+    let otherPreview = LinkImporter.markDuplicates([ImportCandidate(title: "另一个系统", groupName: "业务系统", url: other.url, prodUrl: other.prodUrl)], existing: try store.links())
+    check(!otherPreview[0].selected, "同分组不同系统不自动补充")
+    let suppCount = try store.importLinks(dupDual)
+    let afterSupp = try store.links().first { $0.id == prodOnlyId }
+    check(suppCount == 1 && afterSupp?.isDualEnv == true && afterSupp?.url == "https://only-prod-test.example.com" && afterSupp?.prodUrl == "https://only-prod.example.com",
+          "补充环境导入后原单地址升级为双环境且保持测试/生产槽位正确")
+    try store.deleteLink(prodOnlyId)
+
+    let confirmId = try store.saveLink(QuickLinkDraft(title: "系统乙", groupName: "乙", url: "https://shared.example"))
+    let incoming = ImportCandidate(title: "系统甲", groupName: "甲", url: "https://shared.example", prodUrl: "https://prod.example")
+    var explicit = LinkImporter.markDuplicates([incoming], existing: try store.links())[0]
+    explicit.selected = true
+    explicit.confirmedTarget = explicit.conflictTarget
+    let confirmedCount = try store.importLinks([explicit])
+    let confirmed = try store.links().first { $0.id == confirmId }
+    check(confirmedCount == 1 && confirmed?.title == "系统乙" && confirmed?.groupName == "乙" && confirmed?.prodUrl == incoming.prodUrl,
+          "单独确认补充环境后保留原名称和分组")
+    try store.deleteLink(confirmId)
+
+    // 同分组存在多个同名测试（2 测 + 1 产）有歧义时禁止自动配对
+    let ambiguousMerged = LinkImporter.mergeEnvironmentPairs([
+        ImportCandidate(title: "运营（测试）", groupName: "业务系统", url: "https://ops-test-a.example.com"),
+        ImportCandidate(title: "运营（测试）", groupName: "业务系统", url: "https://ops-test-b.example.com"),
+        ImportCandidate(title: "运营（生产）", groupName: "业务系统", url: "https://ops-prod.example.com"),
+    ])
+    check(ambiguousMerged.count == 3, "同分组多条同名测试有歧义时不误合并")
+
+    // blockedURLs 可阻止用户勾选/分组不一致的条目被强行合并
+    let blockedMerged = LinkImporter.mergeEnvironmentPairs([
+        ImportCandidate(title: "系统X（测试）", groupName: "业务系统", url: "https://x-test.example.com"),
+        ImportCandidate(title: "系统X（生产）", groupName: "业务系统", url: "https://x-prod.example.com"),
+    ], blockedURLs: ["https://x-test.example.com", "https://x-prod.example.com"])
+    check(blockedMerged.count == 2, "冲突条目的 blockedURLs 阻止自动合并")
+
+    let asymmetric = QuickLink(row: ["title": .text("Portal"), "url": .text("https://uat.example"), "prod_url": .text("https://portal.example")])
+    check(asymmetric.preferredURL(forSearch: "Portal 测试") == asymmetric.url, "测试指令优先于名称命中的生产域名")
+    check(asymmetric.preferredURL(forSearch: "Portal") == nil && asymmetric.preferredURL(forSearch: "Portal 生产 测试") == nil, "名称和冲突指令均不自动打开")
+    check(asymmetric.preferredURL(forSearch: "Portal prod") == asymmetric.prodUrl, "显式生产关键词")
+    let encoded = LinkImporter.parseBookmarksHTML(#"<A HREF="https://example.com">Lovart: World&#x27;s &#128640;</A>"#)
+    check(encoded.first?.title == "Lovart: World's 🚀", "书签解码十六进制和十进制字符")
+    check(QuickLink(row: ["title": .text("World&#X27;s &#xD800;")]).title == "World's &#xD800;", "兼容旧标题并保留无效字符实体")
+
+    // 搜索过滤与回车环境匹配规则一致性
+    let dualId = try store.saveLink(QuickLinkDraft(title: "云控制台", groupName: "业务系统", url: "https://cloud-test.example.com", prodUrl: "https://cloud-prod.example.com"))
+    if let dualItem = try store.links().first(where: { $0.id == dualId }) {
+        check(dualItem.matches("云控制台 生产") && dualItem.matches("生产") && dualItem.matches("云控制台 测试") && dualItem.matches("cloud prod"),
+              "环境关键词与分词能正确命中双环境卡片")
+        check(dualItem.preferredURL(forSearch: "云控制台 生产") == "https://cloud-prod.example.com", "搜「云控制台 生产」回车直达生产")
+        check(dualItem.preferredURL(forSearch: "云控制台 测试") == "https://cloud-test.example.com", "搜「云控制台 测试」回车直达测试")
+        check(dualItem.preferredURL(forSearch: "cloud-prod") == "https://cloud-prod.example.com", "搜生产域名返回生产地址")
+        check(dualItem.preferredURL(forSearch: "cloud-test") == "https://cloud-test.example.com", "搜测试域名返回测试地址")
+        check(dualItem.preferredURL(forSearch: "生产") == "https://cloud-prod.example.com", "搜生产关键词返回生产地址")
+        check(dualItem.preferredURL(forSearch: "云控制台") == nil, "双环境仅模糊命中标题时不盲开测试")
+    }
+    try store.deleteLink(dualId)
+
+    let tiles = ["a", "b", "c", "d"].map { id in
+        QuickLink(row: ["id": .text(id), "group_name": .text(id == "d" ? "工具" : "仓库")])
+    }
+    let afterB = LinkPlacement(group: "仓库", anchor: "b", after: true)
+    check(afterB.moving("a", in: tiles)?.map(\.id) == ["b", "a", "c", "d"], "小图标右移插入目标后侧")
+    check(LinkPlacement(group: "仓库", anchor: "a", after: false).moving("c", in: tiles)?.map(\.id) == ["c", "a", "b", "d"], "左移插入目标前侧")
+    check(afterB.moving("b", in: tiles) == nil && afterB.moving("c", in: tiles) == nil, "原位及无变化时不写库")
+    let moved = afterB.moving("d", in: tiles)
+    check(moved?[2].id == "d" && moved?[2].groupName == "仓库" && tiles[3].groupName == "工具", "小图标跨组插入且不污染原始顺序")
+    check(LinkPlacement(group: "工具", anchor: nil, after: true).moving("a", in: tiles)?.last?.id == "a", "拖至组末尾")
+    check(LinkPlacement(group: "工具", anchor: "a", after: false).moving("b", in: tiles) == nil, "过期落点不移动")
+
+    // 拖拽排序持久化：同组调序 + 跨组移动
+    let allBeforeOrder = try store.links()
+    let reordered = allBeforeOrder.reversed().enumerated().map { idx, item in
+        (id: item.id, groupName: idx == 0 ? "业务系统" : item.groupName)
+    }
+    try store.saveLinkOrder(reordered)
+    let allAfterOrder = try store.links()
+    check(allAfterOrder.first?.id == reordered.first?.id && allAfterOrder.first?.groupName == "业务系统", "拖拽排序与跨组移动持久化")
+
+    try store.deleteLink(savedId)
+    let linksAfterDelete = try store.links()
+    check(!linksAfterDelete.contains { $0.id == savedId }, "删除网址生效")
+}
+
+// 助手只做预览，用户确认后才写数据库。
+do {
+    let nav = try Store(directory: root + "/nav-agent")
+    let group = nav.linkGroups()[0]
+    let first = try nav.saveLink(.init(title: "甲", groupName: group, url: "https://first.invalid/private?key=hidden", note: "私有备注", pinned: true))
+    let second = try nav.saveLink(.init(title: "乙", groupName: group, url: "https://second.invalid"))
+    let context = ToolContext(store: nav, projects: [], author: "")
+    let catalog = try NavigationTools.list.run(context, ToolArgs("{}"))
+    check(catalog.text.contains(first) && !catalog.text.contains("first.invalid") && !catalog.text.contains("私有备注"), "助手排布不泄露已有地址和备注")
+    func proposal(_ obj: [String: Any]) throws -> NavigationChange {
+        let json = try JSONSerialization.data(withJSONObject: obj)
+        return try NavigationChange.prepare(ToolArgs(String(decoding: json, as: UTF8.self)), store: nav)
+    }
+    let add = try proposal(["action":"add","title":"丙","url":"third.invalid","anchor_id":first,"position":"after"])
+    let before = try nav.links()
+    check(before.count == 2, "助手拟定新增不直接落库")
+    try add.apply(to: nav)
+    let after = try nav.links()
+    check(after.map(\.title) == ["甲","丙","乙"], "AI 新增插入到指定入口之后")
+    expectError("已存在") { try add.apply(to: nav) }
+    let move = try proposal(["action":"move","id":second,"anchor_id":first,"position":"before"])
+    try move.apply(to: nav)
+    let moved = try nav.links()
+    check(moved.map(\.title) == ["乙","甲","丙"], "指定图标前移")
+    let remove = try proposal(["action":"delete","id":first])
+    try proposal(["action":"edit","id":first,"title":"甲改"]).apply(to: nav)
+    let edited = try nav.links()
+    check(edited[1].title == "甲改" && edited[1].pinned && edited[1].note == "私有备注" && edited[1].url == before[0].url, "修改保留地址、备注、置顶和位置")
+    expectError("已变化") { try remove.apply(to: nav) }
+    try proposal(["action":"delete","id":first]).apply(to: nav)
+    let deleted = try nav.links()
+    check(deleted.map(\.title) == ["乙","丙"], "确认后只删除指定网址")
+    expectError("有效") { _ = try proposal(["action":"add","title":"错误","url":"file:///tmp"]) }
+    expectError("同类型") { _ = try proposal(["action":"add","title":"双环境","url":"a.invalid","prod_url":"b.invalid","anchor_id":second]) }
+    let hint = NavigationTools.Suggestion(title:"丁", group:group, position:"before", anchor_id:second)
+    let position = try hint.placement(links: deleted, groups: nav.linkGroups(), dual: false)
+    try nav.saveLink(.init(title:"丁",groupName:group,url:"d.invalid"), placement:position)
+    let final = try nav.links()
+    check(final.map(\.title) == ["丁","乙","丙"], "手动新增与 AI 建议共用位置规则")
+    expectError("参照") { try nav.saveLink(.init(title:"戊",groupName:group,url:"e.invalid"), placement: .init(group:group,anchor:first,after:true)) }
+    let rolledBack = try nav.links()
+    check(rolledBack == final, "过期锚点回滚整次新增")
+    let gpt = try proposal(["action":"add","title":"GPT","group":group,"website_icon":true])
+    check(gpt.draft?.title == "ChatGPT" && gpt.draft?.url == "https://chatgpt.com", "按产品别名补全 ChatGPT 官网")
+    try gpt.apply(to: nav)
+    let gptID = try nav.links().first { $0.title == "ChatGPT" }!.id
+    let brandArgs: [String:Any] = ["action":"add","title":"Claude","position":"before","anchor_id":gptID,"website_icon":true]
+    try proposal(brandArgs).apply(to: nav)
+    let reuse = try proposal(brandArgs)
+    check(reuse.original?.url == "https://claude.ai" && reuse.websiteIcon, "已有 Claude 复用原入口")
+    try reuse.apply(to: nav)
+    let brandRows = try nav.links()
+    check(brandRows.suffix(2).map(\.title) == ["Claude","ChatGPT"] && brandRows.filter { $0.title == "Claude" }.count == 1, "Claude 排在 ChatGPT 前且不重复")
+    check(QuickLink.fallbackIconURL(for: "https://abc.example:1234/a?token=private#s")?.absoluteString == "https://icons.bitwarden.net/abc.example/icon.png", "备用服务仅接收域名")
+    check(QuickLink.fallbackIconURL(for: "http://127.0.0.1") == nil && QuickLink.fallbackIconURL(for: "https://user:pwd@host.example") == nil, "不向备用服务发送 IP 或账号密码")
+    check(!QuickLink(row:["title":.text("前端仓库")]).usesWebsiteIcon && !QuickLink(row:["icon":.text("globe")]).usesWebsiteIcon, "保留业务和指定图标")
+
+    expectError("相同") { _ = try proposal(["action":"edit","id":gptID,"website_icon":true]) }
+    expectError("图案") { _ = try proposal(["action":"edit","id":gptID,"icon":"missing"]) }
+    expectError("颜色") { _ = try proposal(["action":"edit","id":gptID,"icon":"cart.fill","color":"bad"]) }
+    expectError("同时") { _ = try proposal(["action":"edit","id":gptID,"icon":"cart.fill","website_icon":true]) }
+    expectError("染色") { _ = try proposal(["action":"edit","id":gptID,"color":"blue"]) }
+    let styleArgs = ["action":"edit","id":gptID,"icon":"list.clipboard.fill","color":"blue"]
+    let style = try proposal(styleArgs)
+    let pending = try nav.links()
+    check(pending == brandRows && style.iconPreview?.icon == "list.clipboard.fill" && style.iconPreview?.color == "blue", "图标预览不写入")
+    try style.apply(to: nav)
+    var expected = brandRows
+    expected[expected.count-1].icon = "list.clipboard.fill"
+    expected[expected.count-1].color = "blue"
+    let styled = try nav.links()
+    expected[expected.count-1].updatedAt = styled.last!.updatedAt
+    check(styled == expected, "确认只改变图案和颜色")
+    let info = try NavigationTools.list.run(context, ToolArgs("{}"))
+    check(info.text.contains("list.clipboard.fill") && info.text.contains("blue") && !info.text.contains("chatgpt.com"), "助手能读取图案和颜色")
+    expectError("相同") { _ = try proposal(styleArgs) }
+    let tint = try proposal(["action":"edit","id":gptID,"color":"amber"])
+    check(tint.iconPreview?.icon == "list.clipboard.fill" && tint.iconPreview?.color == "amber", "仅修改颜色保留图案")
+    try tint.apply(to: nav)
+    expectError("已变化") { try style.apply(to: nav) }
+
+    let report = QuickLink(row: ["title":.text("报工系统"), "color":.text("plum")])
+    check(!report.usesWebsiteIcon && report.colorToken == .plum, "报工系统保留业务图标和原配色")
+    check(QuickLink(row:["title":.text("OMS")]).usesWebsiteIcon, "其他入口仍能显示网站图标")
+    let reportID = try nav.saveLink(.init(title:"报工系统", groupName:group, url:"report.invalid"))
+    expectError("业务图标") { _ = try proposal(["action":"edit","id":reportID,"website_icon":true]) }
+    let manual = try proposal(["action":"edit","id":reportID,"icon":"doc.text.fill","color":"blue"])
+    check(manual.iconPreview?.icon == "doc.text.fill", "手选图案可以覆盖报工默认图标")
+
+    let destination = "测试目标组"
+    try nav.saveLinkGroups(nav.linkGroups() + [destination])
+    let batch = Array(try nav.links().prefix(2))
+    try nav.moveLinks(batch, to: destination)
+    let relocated = try nav.links().filter { $0.groupName == destination }
+    check(relocated.map(\.id) == batch.map(\.id) && relocated.map(\.url) == batch.map(\.url), "批量换组保留顺序和网址")
+    expectError("已变化") { try nav.deleteLinks([relocated[0], batch[1]]) }
+    let unchanged = try nav.links()
+    check(unchanged.suffix(2).map(\.id) == batch.map(\.id), "删除遇到过期条目全部回滚")
+    expectError("已不存在") { try nav.moveLinks(relocated, to: "无此分组") }
+    try nav.deleteLinks(relocated)
+    let remaining = try nav.links()
+    check(remaining == Array(unchanged.dropLast(2)), "批量删除仅影响选中项")
+
+}
+
+// 助手通用回复格式，不依赖模型或真实项目。
+do {
+    let parse = { (text: String) in ReplyBlocks.parse(text) }
+    check(parse("简单回答。") == [.paragraph("简单回答。")], "短消息保留自然段")
+    check(parse("### 标题\n1. 处理\n  - 核对\n> 注意") == [.heading("标题", level: 3), .numbered("1.", "处理", depth: 0), .bullet("核对", depth: 1), .quote("注意")], "标题、步骤、嵌套要点及引用")
+    check(parse("3.14 是近似值") == [.paragraph("3.14 是近似值")], "小数不拆成编号")
+    check(parse("| 名称 | 命令 |\n| :--- | ---: |\n| 查看 | `a|b` |") == [.table([["名称","命令"],["查看","`a|b`"]])], "表格中的代码竖线不分列")
+    check(parse("甲 | 乙\n--- | ---\n1 | 2\n继续") == [.table([["甲","乙"],["1","2"]]),.paragraph("继续")], "无外框表格之后可继续正文")
+    check(parse("```js\r\n  x = 1\r\n```") == [.code("  x = 1", language:"js")], "保留代码缩进并兼容 CRLF")
+    check(parse("```\n### 标题\n:::details 注释") == [.code("### 标题\n:::details 注释", language:"")], "流式代码不解释内部标记")
+    check(parse(":::details 依据\n- 数据\n:::\n结果") == [.details("依据",[.bullet("数据",depth:0)]),.paragraph("结果")], "可折叠的补充材料")
+    check(parse(":::details 依据\n未完") == [.heading("依据",level:3),.paragraph("未完")], "未闭合详情不吞内容")
+    check(parse("### [登录修复](requirement:a123)") == [.requirement("登录修复",id:"a123")], "需求引用匹配标题和编号")
+    check(parse("```\n### [登录修复](requirement:a123)\n```") == [.code("### [登录修复](requirement:a123)",language:"")], "代码示例不产生操作入口")
+}
+
 print(failures == 0 ? "全部通过：\(passed) 项" : "失败 \(failures) 项，通过 \(passed) 项")
 exit(failures == 0 ? 0 : 1)

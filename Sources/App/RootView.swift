@@ -20,6 +20,7 @@ struct RootView: View {
                     case .worklog: WorklogView()
                     case .report: ReportView()
                     case .repos: ReposView()
+                    case .links: LinksView()
                     case .settings: SettingsPage()
                     }
                 }
@@ -27,25 +28,9 @@ struct RootView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Theme.paper)
             .overlay(alignment: .bottomTrailing) {
-                if !model.agent.showing && model.startupError == nil {
-                    AgentLauncher().padding(.trailing, 28).padding(.bottom, 28).transition(.scale.combined(with: .opacity))
-                }
-            }
-            // 助手浮在右侧，盖在内容上面：不挤窄页面，卡片和日历的排版不受影响
-            .overlay(alignment: .trailing) {
-                if model.agent.showing && model.startupError == nil {
-                    AgentPanel()
-                        .padding(.top, 28)
-                        .frame(width: 420)
-                        .frame(maxHeight: .infinity)
-                        .background(Theme.sheet)
-                        .overlay(alignment: .leading) { Rectangle().fill(Theme.rule).frame(width: 1) }
-                        .shadow(color: .black.opacity(0.10), radius: 18, x: -4)
-                        .transition(.move(edge: .trailing))
-                }
+                if model.startupError == nil { AgentDock() }
             }
         }
-        .animation(.easeOut(duration: 0.2), value: model.agent.showing)
         .background(Theme.paper)
         .ignoresSafeArea(.container, edges: .top)
         .overlay(alignment: .bottom) {
@@ -172,24 +157,178 @@ struct NavItem: View {
     }
 }
 
-/// 助手入口：内容区右下角的光点按钮，每一页都在同一个位置；面板打开时收起。
-struct AgentLauncher: View {
+/// 同一个白色外壳在面板和入口之间连续变化，内容保持原排版。
+struct AgentDock: View {
     @Environment(AppModel.self) private var model
-    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Button { model.agent.toggle(model.store) } label: {
-            AgentGlow(active: model.agent.running, size: 30)
-                .frame(width: 54, height: 54)
-                .background(Circle().fill(Theme.sheet).shadow(color: .black.opacity(hovering ? 0.18 : 0.12), radius: hovering ? 14 : 10, y: 4))
-                .overlay(Circle().strokeBorder(Color.black.opacity(0.05)))
-                .scaleEffect(hovering ? 1.05 : 1)
-                .contentShape(Circle())
+        let showing = model.agent.showing
+        GeometryReader { geometry in
+            AgentSurface(progress: showing ? 1 : 0, height: min(760, geometry.size.height - 44))
+                .animation(reduceMotion ? nil : .smooth(duration: 0.46), value: showing)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                .padding([.bottom, .trailing], 12)
         }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.15), value: hovering)
-        .help("助手（⌘J）")
+    }
+}
+
+private struct AgentSurface: View, Animatable {
+    @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+    var progress: CGFloat
+    let height: CGFloat
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    var body: some View {
+        let p = min(1, max(0, progress))
+        let showing = model.agent.showing
+        let width = 54 + 366 * p
+        let panelHeight = 54 + (height - 54) * p * (0.6 + 0.4 * p)
+        let shape = RoundedRectangle(cornerRadius: 19 + 8 * (1 - p) + 45 * sin(.pi * p), style: .circular)
+        ZStack {
+            if p > 0.48 {
+                AgentPanel()
+                    .frame(width: 420, height: height)
+                    .background(AgentDismissEvents(agent: model.agent))
+                    .scaleEffect(min(width / 420, panelHeight / height))
+                    .opacity(min(1, (p - 0.48) / 0.42))
+                    .allowsHitTesting(showing)
+                    .transition(.identity)
+            }
+            if p < 0.54 {
+                AgentRibbon(size: 54, active: model.agent.running, hovering: hovering)
+                    .scaleEffect(1 + 1.6 * p)
+                    .opacity(min(1, (0.54 - p) * 3.4))
+                    .transition(.identity)
+            }
+        }
+        .frame(width: width, height: panelHeight)
+        .background(Theme.sheet.opacity(min(1, p * 3)))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(.black.opacity(0.06 * p)))
+        .shadow(color: Color(hex: 0xFA4420).opacity(0.24 * (1 - p)), radius: 9, y: 3)
+        .shadow(color: .black.opacity(0.12 * p), radius: 6 + 12 * p, y: 3 + 3 * p)
+        .overlay {
+            if !showing {
+                Button { model.agent.toggle(model.store) } label: {
+                    Circle().fill(.black.opacity(0.001)).frame(width: 54, height: 54).contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering = $0 }
+                .accessibilityLabel(model.agent.running ? "助手正在处理，点击展开" : "打开助手")
+                .help("打开助手（⌘J）")
+                .transition(.identity)
+            }
+        }
+        .scaleEffect(hovering && !showing && !reduceMotion ? 1.05 : 1)
+        .animation(.easeOut(duration: 0.16), value: hovering)
+        .offset(x: -16 * (1 - p), y: -16 * (1 - p))
+    }
+}
+
+/// 入口与标题共用的动态丝带。
+struct AgentRibbon: View {
+    let size: CGFloat
+    let active: Bool
+    var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var origin = Date()
+    @State private var basePhase = 0.0
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { tick in
+            let elapsed = tick.date.timeIntervalSince(origin)
+            let t = reduceMotion ? 0.7 : basePhase + elapsed * (active ? 2.65 : 1.15)
+            Canvas { context, bounds in
+                let unit = bounds.width / 100
+                context.scaleBy(x: unit, y: unit)
+                Self.draw(in: &context, time: t, active: active, hovering: hovering)
+            }
+            .frame(width: size, height: size)
+        }
+        .onChange(of: active) { old, _ in
+            let now = Date()
+            basePhase += now.timeIntervalSince(origin) * (old ? 2.65 : 1.15)
+            origin = now
+        }
+        .accessibilityHidden(true)
+    }
+
+    private static func draw(in ctx: inout GraphicsContext, time t: Double, active: Bool, hovering: Bool) {
+        let breath = sin(t * 1.65)
+        let twist = 2.25 + 0.65 * cos(t * 1.15)
+        let lift = (active ? 8.3 : 7.2) + 1.25 * breath + (hovering ? 0.7 : 0)
+        ctx.translateBy(x: 50, y: 50)
+        ctx.rotate(by: .radians(t * 0.38))
+        let gradient = Gradient(colors: [0xFF4B1B, 0xFFAF17, 0xFF6320, 0xE50053, 0xAA0644, 0xFF3477, 0xFF4B1B].map { Color(hex: $0) })
+        let silk = GraphicsContext.Shading.conicGradient(gradient, center: .zero, angle: .radians(-t * 0.81))
+
+        // 同一条曲面上的经线随半径改变相位，折叠处线条聚拢。
+        let count = 32
+        for index in 0...count {
+            let f = Double(index) / Double(count)
+            let phase = f * twist + 0.6 * sin(2.4 * t)
+            var path = Path()
+            for step in 0..<96 {
+                let a = Double(step) * .pi / 48
+                let wave = sin(3 * a + phase)
+                let ripple = sin(2 * a - t * 1.2 - 2.6 * f)
+                let r = 16.0 + 20.0 * f + (0.35 + 0.65 * f) * lift * wave + 1.8 * ripple + breath
+                let point = CGPoint(x: r * cos(a), y: r * sin(a))
+                if step == 0 { path.move(to: point) } else { path.addLine(to: point) }
+            }
+            path.closeSubpath()
+            let edge = index == 0 || index == count
+            ctx.opacity = edge ? 0.96 : 0.36 + 0.21 * sin(.pi * f)
+            ctx.stroke(path, with: silk, lineWidth: edge ? 1.5 : 0.86)
+        }
+    }
+}
+
+/// 只监听助手所在窗口，外部点击继续传给原控件，输入法组字和模态窗口优先处理 Esc。
+private struct AgentDismissEvents: NSViewRepresentable {
+    let agent: AgentController
+
+    func makeNSView(context: Context) -> Listener { Listener() }
+    func updateNSView(_ view: Listener, context: Context) { view.agent = agent }
+    static func dismantleNSView(_ view: Listener, coordinator: ()) { view.stop() }
+
+    final class Listener: NSView {
+        weak var agent: AgentController?
+        private var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] event in
+                guard let self, let window = self.window, event.window === window,
+                      window.attachedSheet == nil, let agent = self.agent, agent.showing else { return event }
+                if event.type == .keyDown {
+                    guard event.keyCode == 53, !event.isARepeat,
+                          (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return event }
+                    if agent.historyVisible { agent.historyVisible = false }
+                    else { agent.showing = false }
+                    return nil
+                }
+                if !self.bounds.contains(self.convert(event.locationInWindow, from: nil)) {
+                    agent.showing = false
+                }
+                return event
+            }
+        }
+
+        func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
     }
 }
 

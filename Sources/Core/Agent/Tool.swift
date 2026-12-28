@@ -21,6 +21,7 @@ struct ToolContext: Sendable {
     /// 所有项目（含停用的），按名字或编号找。
     let projects: [Project]
     let author: String
+    var proposeNavigation: (@Sendable (NavigationChange) -> Void)? = nil
 
     func project(_ raw: String?) throws -> Project {
         let names = projects.map(\.name).joined(separator: "、")
@@ -91,7 +92,7 @@ struct ToolOutput: Sendable {
 }
 
 enum AgentTools {
-    static let all: [AgentTool] = BusinessTools.all + CodeTools.all
+    static let all: [AgentTool] = BusinessTools.all + CodeTools.all + [NavigationTools.list, NavigationTools.plan]
 
     /// 当前接口能用的工具：不可信接口拿不到读源码的工具，模型根本看不到它们。
     static func available(_ config: AIConfig) -> [AgentTool] {

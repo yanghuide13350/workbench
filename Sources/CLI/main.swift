@@ -114,6 +114,7 @@ func ask(_ question: String) async throws {
         case .message(let m):
             try? AgentJournal.append(store, conversation: conversation, m)
             print("  ← \(m.failed ? "失败" : "完成")：\(m.summary)\(m.sensitive ? "（含源码）" : "")")
+        case .navigation: print("请在纵览台窗口中确认导航调整")
         case .failed(let message): print("出错：" + message)
         }
     }

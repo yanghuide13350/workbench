@@ -229,5 +229,27 @@ enum Schema {
         }
         // 助手：对话和操作记录
         try AgentJournal.migrate(db)
+        // 导航：自定义工作网址与双环境入口
+        try db.executeScript("""
+        CREATE TABLE IF NOT EXISTS quick_links (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            group_name TEXT NOT NULL DEFAULT '常用工具',
+            url TEXT NOT NULL DEFAULT '',
+            prod_url TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            icon TEXT NOT NULL DEFAULT '',
+            color TEXT NOT NULL DEFAULT '',
+            pinned INTEGER NOT NULL DEFAULT 0,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        """)
+        let linkColumns = try db.columns(of: "quick_links")
+        for (column, type) in [("custom_icon", "TEXT NOT NULL DEFAULT ''"), ("project_ids", "TEXT NOT NULL DEFAULT ''")]
+            where !linkColumns.contains(column) {
+            try db.execute("ALTER TABLE quick_links ADD COLUMN \(column) \(type)")
+        }
     }
 }

@@ -112,6 +112,38 @@ struct MenuBarPanel: View {
                     .buttonStyle(.plain)
                 }
             }
+            if !model.pinnedLinks.isEmpty {
+                let pinned = model.pinnedLinks
+                Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("常用网址 · \(pinned.count)", systemImage: "pin.fill")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("全部") {
+                            model.page = .links
+                            openMain()
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.accent)
+                    }
+                    let grid = LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                        ForEach(pinned) { link in
+                            menuLinkTile(link)
+                        }
+                    }
+                    if pinned.count > 6 {
+                        ScrollView(.vertical, showsIndicators: true) {
+                            grid.padding(.trailing, 2)
+                        }
+                        .frame(maxHeight: 168)
+                    } else {
+                        grid
+                    }
+                }
+            }
             Divider()
             HStack {
                 Button("打开纵览台") { openMain() }
@@ -124,6 +156,55 @@ struct MenuBarPanel: View {
         }
         .padding(14)
         .frame(width: 340)
+    }
+
+    private func menuLinkTile(_ link: QuickLink) -> some View {
+        let palette = link.colorToken.palette
+        return Group {
+            if link.isDualEnv {
+                HStack(spacing: 4) {
+                    Circle().fill(palette.tint).frame(width: 6, height: 6)
+                    Text(link.title)
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(1)
+                    Spacer(minLength: 2)
+                    Button("测") { model.openURL(link.url) }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(LinkEnvStyle.testTint)
+                        .padding(.horizontal, 5).frame(height: 18)
+                        .background(LinkEnvStyle.testSoft, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .help("测试环境：\(link.url)")
+                    Button("产") { model.openURL(link.prodUrl) }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(LinkEnvStyle.prodTint)
+                        .padding(.horizontal, 5).frame(height: 18)
+                        .background(LinkEnvStyle.prodSoft, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .help("生产环境：\(link.prodUrl)")
+                }
+                .padding(.horizontal, 8).frame(height: 30)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(0.045)))
+            } else {
+                Button { model.openURL(link.primaryUrl) } label: {
+                    HStack(spacing: 6) {
+                        Circle().fill(palette.tint).frame(width: 6, height: 6)
+                        Text(link.title)
+                            .font(.system(size: 12, weight: .medium))
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 8).frame(height: 30)
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(0.045)))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(link.primaryUrl)
+            }
+        }
     }
 
     private func openMain() {

@@ -621,6 +621,7 @@ struct RequirementDetail: View {
                         Label("上线说明", systemImage: "doc.text").frame(maxWidth: .infinity)
                     }.buttonStyle(SecondaryButtonStyle(large: true))
                 }
+                linkedSiteBar
                 fixBlock
 
                 VStack(spacing: 0) {
@@ -749,6 +750,67 @@ struct RequirementDetail: View {
             }.value
             guard !Task.isCancelled else { return }
             timeline = (operations + commits.map(TimelineEntry.commit)).sorted { $0.date > $1.date }
+        }
+    }
+
+    @ViewBuilder private var linkedSiteBar: some View {
+        let projectLinks = model.links(forProject: requirement.projectId)
+        if !projectLinks.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(projectLinks) { link in
+                    if link.isDualEnv {
+                        HStack(spacing: 8) {
+                            Text(link.title)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(Theme.ink2)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Button { model.openURL(link.url) } label: {
+                                Label("测试", systemImage: "arrow.up.right")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(LinkEnvStyle.testTint)
+                                    .padding(.horizontal, 9).frame(height: 24)
+                                    .background(LinkEnvStyle.testSoft, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .help(link.url)
+                            Button { model.openURL(link.prodUrl) } label: {
+                                Label("生产", systemImage: "arrow.up.right")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(LinkEnvStyle.prodTint)
+                                    .padding(.horizontal, 9).frame(height: 24)
+                                    .background(LinkEnvStyle.prodSoft, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .help(link.prodUrl)
+                        }
+                        .padding(.horizontal, 10).frame(height: 36)
+                        .background(Theme.sunk, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    } else {
+                        Button { model.openURL(link.primaryUrl) } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: LinkIconCatalog.autoIcon(for: link))
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(link.colorToken.palette.tint)
+                                    .frame(width: 16)
+                                Text(link.title)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(Theme.ink)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                Image(systemName: "arrow.up.right")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(Theme.ink3)
+                            }
+                            .padding(.horizontal, 10).frame(height: 34)
+                            .background(Theme.sunk, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(link.primaryUrl)
+                    }
+                }
+            }
         }
     }
 

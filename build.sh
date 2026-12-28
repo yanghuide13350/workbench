@@ -26,7 +26,7 @@ CORE=(Sources/Core/**/*.swift)
 
 swiftc $COMMON -o $OUT/wbctl $CORE Sources/CLI/*.swift
 swiftc $COMMON -o $OUT/wbtest $CORE Tests/*.swift
-swiftc $COMMON -parse-as-library -o $OUT/GitWorkbench $CORE Sources/App/*.swift
+swiftc $COMMON -parse-as-library -o $OUT/GitWorkbench $CORE Sources/App/**/*.swift
 
 APP=$OUT/纵览台.app
 rm -rf $APP

@@ -3,7 +3,7 @@ import AppKit
 import Observation
 
 enum Page: String, CaseIterable, Identifiable {
-    case today = "今天", requirements = "需求", worklog = "报工", report = "报表", repos = "仓库", settings = "设置"
+    case today = "今天", requirements = "需求", worklog = "报工", report = "报表", repos = "仓库", links = "导航", settings = "设置"
     var id: String { rawValue }
     var symbol: String {
         switch self {
@@ -12,6 +12,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .worklog: return "text.badge.checkmark"
         case .report: return "tablecells"
         case .repos: return "arrow.triangle.branch"
+        case .links: return "safari"
         case .settings: return "gearshape"
         }
     }
@@ -31,6 +32,9 @@ final class AppModel {
     var summary: Equivalent.Summary?
     var month: Worklog.Month?
     var requirements: [Requirement] = []
+    var links: [QuickLink] = []
+    var linkGroups: [String] = Store.defaultLinkGroups
+    var pinnedLinks: [QuickLink] { links.filter(\.pinned) }
     var todayItems: [Today.Item] = []
     /// 今天页「助手看过了」：扫描完按规则算出来的几条提醒。
     var suggestions: [Suggestions.Item] = []
@@ -51,7 +55,13 @@ final class AppModel {
         do {
             store = try Store()
             // 助手的对话记录过了保留期就删
-            if let store { AgentJournal.purge(store); try? ReleaseNotes.pruneExpired(store: store); _ = try? store.pruneExpiredClosed() }
+            if let store {
+                AgentJournal.purge(store)
+                try? ReleaseNotes.pruneExpired(store: store)
+                _ = try? store.pruneExpiredClosed()
+                links = (try? store.links()) ?? []
+                linkGroups = store.linkGroups()
+            }
         } catch {
             startupError = error.localizedDescription
         }
@@ -170,6 +180,26 @@ final class AppModel {
             if notify { show("需求状态已刷新") }
         case .failure(let error):
             if notify { show(error.localizedDescription, error: true) }
+        }
+    }
+
+    func reloadLinks() {
+        guard let store else { return }
+        links = (try? store.links()) ?? []
+        linkGroups = store.linkGroups()
+    }
+
+    func links(forProject projectId: Int) -> [QuickLink] {
+        links.filter { $0.projectIds.contains(projectId) }
+    }
+
+    func openURL(_ raw: String) {
+        guard let normalized = QuickLink.normalizedURL(raw), let url = URL(string: normalized) else {
+            show("无效的网址：\(raw)", error: true)
+            return
+        }
+        if !NSWorkspace.shared.open(url) {
+            show("没能打开浏览器：\(normalized)", error: true)
         }
     }
 
@@ -508,6 +538,7 @@ struct Snapshot: Sendable {
         }
         group.wait()
         if let requirementError { throw requirementError }
-        return Snapshot(author: author, target: store.target, projects: projects, summary: summary, month: month, requirements: requirements)
+        return Snapshot(author: author, target: store.target, projects: projects, summary: summary, month: month,
+                        requirements: requirements)
     }
 }

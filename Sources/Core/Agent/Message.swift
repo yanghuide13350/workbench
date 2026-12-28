@@ -21,6 +21,8 @@ struct AgentMessage: Codable, Identifiable, Sendable, Equatable {
     /// 界面上显示的一句话摘要，比如「查了 12 条需求」。
     var summary = ""
     var failed = false
+    /// 仅由本地确认按钮写入，旧记录与普通模型回复均为 nil。
+    var navigationApplied: Bool?
     var createdAt = Clock.stamp()
 
     struct ToolCall: Codable, Sendable, Equatable {

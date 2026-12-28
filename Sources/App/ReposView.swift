@@ -203,6 +203,36 @@ struct ReposView: View {
             }
             .buttonStyle(.plain)
             Spacer()
+            let projectLinks = model.links(forProject: group.project.id)
+            if projectLinks.count == 1, let single = projectLinks.first, !single.isDualEnv {
+                Button { model.openURL(single.primaryUrl) } label: {
+                    Label("打开网页", systemImage: "arrow.up.right")
+                }
+                .buttonStyle(QuietButtonStyle(color: Theme.ink2))
+                .help(single.primaryUrl)
+            } else if !projectLinks.isEmpty {
+                Menu {
+                    ForEach(projectLinks) { link in
+                        if link.isDualEnv {
+                            Button("\(link.title) · 测试") { model.openURL(link.url) }
+                            Button("\(link.title) · 生产") { model.openURL(link.prodUrl) }
+                        } else {
+                            Button(link.title) { model.openURL(link.primaryUrl) }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "safari").font(.system(size: 11.5))
+                        Text("关联入口")
+                    }
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Theme.ink2)
+                    .padding(.horizontal, 8).frame(height: 26)
+                    .background(Theme.sunk, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+            }
             if !group.selectable.isEmpty {
                 Button(allPicked ? "取消全选" : "全选这组 \(group.selectable.count) 个") {
                     if allPicked { selection.subtract(group.selectable) } else { selection.formUnion(group.selectable) }

@@ -6,7 +6,34 @@ import Observation
 @MainActor
 @Observable
 final class AgentController {
-    var showing = false
+    struct ModelInfo {
+        let name: String
+        let effort: String
+        let allowsSource: Bool
+
+        init(_ config: AIConfig) {
+            name = config.resolvedAgentModel
+            effort = ["low": "低", "medium": "中", "high": "高"][config.agentThinking] ?? config.agentThinking
+            allowsSource = config.allowsSource
+        }
+    }
+
+    private(set) var modelInfo: ModelInfo?
+
+    func refreshModelInfo(_ store: Store?) {
+        guard !running else { return }
+        modelInfo = store.map { ModelInfo(AI.load($0)) }
+    }
+
+    var showing = false {
+        didSet { if !showing { historyVisible = false } }
+    }
+    var historyVisible = false
+    private var drafts: [String: String] = [:]
+
+    private func rememberDraft() {
+        drafts[conversationId ?? ""] = draft.isEmpty ? nil : draft
+    }
     var conversationId: String?
     var messages: [AgentMessage] = []
     var streamingText = ""
@@ -16,6 +43,7 @@ final class AgentController {
     var error: String?
     var conversations: [AgentJournal.Conversation] = []
     var draft = ""
+    var navigationChanges: [NavigationChange] = []
     private var task: Task<Void, Never>?
 
     func toggle(_ store: Store?) {
@@ -24,19 +52,25 @@ final class AgentController {
     }
 
     func reloadList(_ store: Store) {
-        conversations = (try? AgentJournal.conversations(store)) ?? []
+        conversations = (try? AgentJournal.conversations(store, limit: -1)) ?? []
     }
 
     func newConversation() {
+        historyVisible = false
+        rememberDraft()
         stop()
+        navigationChanges = []
         conversationId = nil
         messages = []
         error = nil
-        draft = ""
+        draft = drafts[""] ?? ""
     }
 
     func open(_ id: String, store: Store) {
+        rememberDraft()
         stop()
+        navigationChanges = []
+        draft = drafts[id] ?? ""
         conversationId = id
         messages = (try? AgentJournal.messages(store, conversation: id)) ?? []
         error = nil
@@ -45,18 +79,24 @@ final class AgentController {
     func delete(_ id: String, store: Store) {
         try? AgentJournal.delete(store, conversation: id)
         if conversationId == id { newConversation() }
+        drafts[id] = nil
         reloadList(store)
     }
 
     func send(_ raw: String, model: AppModel) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !running, let store = model.store else { return }
+        guard !text.isEmpty, !running, navigationChanges.isEmpty, let store = model.store else { return }
         let config = AI.load(store)
+        modelInfo = ModelInfo(config)
         guard config.isReady else { error = "先在「设置 → AI 配置」里填好接口地址、模型和密钥"; return }
         error = nil
-        draft = ""
-        if conversationId == nil { conversationId = try? AgentJournal.create(store, title: text) }
+        if conversationId == nil {
+            conversationId = try? AgentJournal.create(store, title: text)
+            if conversationId != nil { drafts[""] = nil }
+        }
         guard let conversation = conversationId else { error = "对话记录存不了，检查一下数据目录"; return }
+        drafts[conversation] = nil
+        draft = ""
         let message = AgentMessage.user(text)
         messages.append(message)
         try? AgentJournal.append(store, conversation: conversation, message)
@@ -72,7 +112,7 @@ final class AgentController {
                 guard let self, !Task.isCancelled else { break }
                 self.handle(event, store: store, conversation: conversation)
             }
-            self?.finish(store)
+            if !Task.isCancelled { self?.finish(store) }
         }
     }
 
@@ -88,8 +128,35 @@ final class AgentController {
             try? AgentJournal.append(store, conversation: conversation, message)
             if message.role == .assistant { streamingText = ""; streamingReasoning = "" }
             if message.role == .tool { activeTool = nil }
+        case .navigation(let change):
+            if conversationId == conversation { navigationChanges.append(change) }
         case .failed(let message): error = message
         }
+    }
+
+    func resolve(_ change: NavigationChange, apply: Bool, model: AppModel) {
+        guard !running, let store = model.store, let conversation = conversationId,
+              navigationChanges.first?.id == change.id else { return }
+        do {
+            if apply {
+                try change.apply(to: store)
+                model.reloadLinks()
+            }
+            let name = change.draft?.title ?? change.original?.title ?? ""
+            var message = AgentMessage(role: .assistant)
+            message.navigationApplied = apply
+            let action = change.draft == nil ? "删除" : (change.original == nil ? "新增" : "修改")
+            message.text = apply ? "已" + action + "「" + name + "」" : "已取消" + action + "「" + name + "」"
+            if apply, change.onlyChangesPin, let draft = change.draft {
+                message.text = draft.pinned ? "已将「\(name)」置顶到菜单栏" : "已取消「\(name)」的菜单栏置顶"
+            } else if apply, let old = change.original, let draft = change.draft, old.pinned != draft.pinned {
+                message.text += draft.pinned ? "，已置顶到菜单栏" : "，已取消菜单栏置顶"
+            }
+            messages.append(message)
+            try? AgentJournal.append(store, conversation: conversation, message)
+            navigationChanges.removeFirst()
+            error = nil
+        } catch { self.error = error.localizedDescription }
     }
 
     private func finish(_ store: Store) {
@@ -123,322 +190,498 @@ final class AgentController {
     }
 }
 
+private extension NavigationChange {
+    var onlyChangesPin: Bool {
+        guard let old = original, let draft, placement == nil, !websiteIcon else { return false }
+        return old.pinned != draft.pinned && old.title == draft.title && old.groupName == draft.groupName
+            && old.url == draft.url && old.prodUrl == draft.prodUrl && old.icon == draft.icon
+            && old.customIcon == draft.customIcon && old.color == draft.color
+            && old.note == draft.note && old.projectIds == draft.projectIds
+    }
+}
+
 // MARK: 面板
 
 struct AgentPanel: View {
     @Environment(AppModel.self) private var model
     @FocusState private var inputFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var deleting = false
+    @State private var following = true
 
     private var agent: AgentController { model.agent }
-    private var config: AIConfig? { model.store.map { AI.load($0) } }
+    private var pending: Bool { !agent.navigationChanges.isEmpty }
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            Rectangle().fill(Theme.rule).frame(height: 1)
-            conversation
-            if let error = agent.error {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 13)).foregroundStyle(Theme.urgent)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-                    .background(Theme.urgentSoft)
-                    .textSelection(.enabled)
-            }
-            input
+            Divider().opacity(0.55)
+            ZStack {
+                VStack(spacing: 0) {
+                    conversation
+                        .id(agent.conversationId)
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 7)))
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: agent.conversationId)
+                    if let change = agent.navigationChanges.first { preview(change) }
+                    if let error = agent.error {
+                        ScrollView {
+                            Label(error, systemImage: "exclamationmark.triangle.fill")
+                                .font(.system(size: 13)).foregroundStyle(Theme.urgent)
+                                .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(maxHeight: 68).padding(10).background(Theme.urgentSoft)
+                    }
+                    input
+                }
+                .allowsHitTesting(!agent.historyVisible)
+                .accessibilityHidden(agent.historyVisible)
+                if agent.historyVisible {
+                    AgentHistory { deleting = true }
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -10)))
+                        .zIndex(1)
+                }
+            }.clipped()
         }
         .background(Theme.sheet)
-        .onAppear { inputFocused = true }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: agent.historyVisible)
+        .onChange(of: agent.historyVisible) { inputFocused = !agent.historyVisible }
+        .onAppear {
+            agent.refreshModelInfo(model.store)
+            inputFocused = true
+        }
+        .onChange(of: agent.running) { agent.refreshModelInfo(model.store) }
+        .onChange(of: pending) { if !pending { inputFocused = true } }
+        .alert("删除当前对话？", isPresented: $deleting) {
+            Button("取消", role: .cancel) {}
+            Button("删除", role: .destructive) {
+                if let store = model.store, let id = agent.conversationId { agent.delete(id, store: store) }
+            }
+        } message: { Text("删除后无法恢复这段对话。") }
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
-            AgentGlow(active: agent.running, size: 22)
-            Text("助手").font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.ink)
-            if let config {
-                let source = config.allowsSource
-                Text(source ? "可以读源码" : "不读源码")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(source ? Theme.moss : Theme.ink3)
-                    .padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(Capsule().fill(source ? Theme.mossSoft : Theme.sunk))
-                    .help(source ? "当前接口标记为可信接口，助手可以搜代码、读文件" : "当前接口不是可信接口，助手只看需求、分支和提交说明。可以在设置里标记")
-            }
+        HStack(spacing: 6) {
+            AgentRibbon(size: 29, active: agent.running)
+            Text(agent.historyVisible ? "历史会话" : "助手")
+                .font(.system(size: 16, weight: .semibold)).padding(.leading, 3)
+                .contentTransition(.opacity)
             Spacer()
-            Menu {
-                if agent.conversations.isEmpty { Text("还没有对话记录") }
-                ForEach(agent.conversations.prefix(30)) { item in
-                    Button("\(item.title)  ·  \(item.updatedAt.prefix(10).dropFirst(5))") {
-                        if let store = model.store { agent.open(item.id, store: store) }
-                    }
+            Button {
+                if !agent.historyVisible, let store = model.store {
+                    agent.reloadList(store)
                 }
-                if let id = agent.conversationId {
-                    Divider()
-                    Button("删除当前对话", role: .destructive) { if let store = model.store { agent.delete(id, store: store) } }
+                agent.historyVisible.toggle()
+            } label: {
+                Image(systemName: agent.historyVisible ? "chevron.backward" : "clock.arrow.circlepath")
+                    .frame(width: 32, height: 32)
+            }
+            .buttonStyle(AgentControlStyle(selected: agent.historyVisible))
+            .disabled(pending || agent.running)
+            .accessibilityLabel(agent.historyVisible ? "返回对话" : "历史会话")
+            .help(agent.historyVisible ? "返回对话（Esc）" : "历史会话")
+            Button {
+                if agent.conversationId != nil || !agent.messages.isEmpty {
+                    agent.newConversation()
+                    following = true
                 }
-            } label: { Image(systemName: "clock.arrow.circlepath") }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .help("对话记录")
-            Button { agent.newConversation(); inputFocused = true } label: { Image(systemName: "square.and.pencil") }
-                .buttonStyle(IconButtonStyle(size: 30)).help("新对话")
-            Button { agent.showing = false } label: { Image(systemName: "xmark") }
-                .buttonStyle(IconButtonStyle(size: 30)).help("关闭（⌘J）")
+                agent.historyVisible = false
+                inputFocused = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "plus").font(.system(size: 12, weight: .semibold))
+                    Text("新会话").font(.system(size: 13, weight: .medium))
+                }.padding(.horizontal, 10).frame(height: 32)
+            }
+            .buttonStyle(AgentControlStyle(filled: true))
+            .disabled(pending || agent.running).help("新会话")
+            Divider().frame(height: 15).padding(.horizontal, 3)
+            Button { agent.showing = false } label: { Image(systemName: "xmark").frame(width: 32, height: 32) }
+                .buttonStyle(AgentControlStyle())
+                .accessibilityLabel("收起助手").help("收起助手（Esc 或 ⌘J）")
         }
-        .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 12)
+        .foregroundStyle(Theme.ink).font(.system(size: 14))
+        .padding(.leading, 18).padding(.trailing, 12).frame(height: 60)
     }
 
     private var conversation: some View {
         ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    if agent.messages.isEmpty && !agent.running { suggestions }
-                    ForEach(agent.messages) { message in
-                        AgentMessageRow(message: message)
+            GeometryReader { viewport in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        if agent.messages.isEmpty && !agent.running { suggestions }
+                        ForEach(AgentTurn.group(agent.messages)) { turn in
+                            AgentTurnView(turn: turn)
+                        }
+                        if agent.running { live }
+                        Color.clear.frame(height: 1).id("bottom")
                     }
-                    if agent.running { live }
-                    Color.clear.frame(height: 1).id("bottom")
+                    .padding(.horizontal, 19).padding(.top, 20)
+                    .background(GeometryReader { content in
+                        let rect = content.frame(in: .named("agentScroll"))
+                        Color.clear.onChange(of: rect.minY) {
+                            following = rect.maxY <= viewport.size.height + 48
+                        }
+                    })
                 }
-                .padding(16)
+                .coordinateSpace(name: "agentScroll")
+                .overlay(alignment: .bottom) {
+                    if !following {
+                        Button {
+                            following = true
+                            proxy.scrollTo("bottom", anchor: .bottom)
+                        } label: {
+                            Label("回到最新", systemImage: "arrow.down").font(.caption)
+                                .padding(.horizontal, 12).padding(.vertical, 7)
+                                .background(Theme.sheet, in: Capsule()).shadow(color: .black.opacity(0.16), radius: 5)
+                        }.buttonStyle(.plain).padding(.bottom, 8)
+                    }
+                }
+                .onAppear { proxy.scrollTo("bottom", anchor: .bottom) }
+                .onChange(of: agent.conversationId) { following = true; proxy.scrollTo("bottom", anchor: .bottom) }
+                .onChange(of: agent.messages.last?.id) {
+                    if agent.messages.last?.role == .user || agent.messages.last?.navigationApplied != nil { following = true }
+                    if following { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
+                .onChange(of: agent.streamingText) { if following { proxy.scrollTo("bottom", anchor: .bottom) } }
+                .onChange(of: viewport.size.height) { if following { proxy.scrollTo("bottom", anchor: .bottom) } }
             }
-            .onChange(of: agent.messages.count) { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) } }
-            .onChange(of: agent.streamingText) { proxy.scrollTo("bottom", anchor: .bottom) }
         }
     }
 
-    private var live: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if !agent.streamingText.isEmpty {
-                MarkdownText(text: agent.streamingText)
-            } else {
-                HStack(spacing: 8) {
-                    AgentGlow(active: true, size: 14)
-                    Text(agent.activeTool.map { "正在\($0)…" } ?? "正在想…")
-                        .font(.system(size: 13.5, weight: .medium)).foregroundStyle(Theme.ink2)
-                }
-                if !agent.streamingReasoning.isEmpty {
-                    Text(String(agent.streamingReasoning.suffix(160)).replacingOccurrences(of: "\n", with: " "))
-                        .font(.system(size: 12.5)).foregroundStyle(Theme.ink3).lineLimit(2)
-                }
+    @ViewBuilder private var live: some View {
+        if agent.streamingText.isEmpty {
+            HStack(spacing: 9) {
+                ProgressView().controlSize(.small)
+                Text(agent.activeTool.map { "正在\($0)…" } ?? "正在思考…").foregroundStyle(Theme.ink2)
             }
-        }
+        } else { MarkdownText(text: agent.streamingText) }
     }
 
     private var suggestions: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("可以这样问").font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.ink3)
-            let items = ["今天有什么要处理的？", "上周我都改了什么？", "哪个需求最可能延期？"]
-                + ((config?.allowsSource ?? false) ? ["某个公共组件被多少个页面用到？"] : [])
+        VStack(alignment: .leading, spacing: 8) {
+            Text(model.page == .links ? "想怎么整理导航？" : "今天想先看什么？")
+                .font(.system(size: 21, weight: .semibold)).foregroundStyle(Theme.ink).padding(.bottom, 8)
+            let items = model.page == .links ? ["查看菜单栏置顶的网站", "把 Gemini 放在 ChatGPT 后面", "添加 Claude，使用官网图标"] : ["今天有什么要处理的？", "上周我都改了什么？", "哪个需求最可能延期？"]
+                + ((agent.modelInfo?.allowsSource ?? false) ? ["某个公共组件被多少个页面用到？"] : [])
             ForEach(items, id: \.self) { item in
                 Button { agent.draft = item; inputFocused = true } label: {
-                    Text(item).font(.system(size: 14)).foregroundStyle(Theme.ink)
-                        .padding(.horizontal, 12).padding(.vertical, 9)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.sunk))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                    HStack {
+                        Text(item).font(Theme.body).foregroundStyle(Theme.ink)
+                        Spacer()
+                        Image(systemName: "arrow.up.left").foregroundStyle(Theme.ink3)
+                    }.padding(13).background(Theme.sunk, in: RoundedRectangle(cornerRadius: 12))
+                }.buttonStyle(.plain).help("填入输入框")
             }
-            if let selected = model.requirement(model.selectedRequirementId) {
-                Text("会带上你正在看的需求：\(selected.title)").font(.system(size: 12.5)).foregroundStyle(Theme.ink3).padding(.top, 4)
+        }.padding(.top, 24)
+    }
+
+    private func preview(_ change: NavigationChange) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label(change.heading, systemImage: change.draft == nil ? "trash" : "safari")
+                    .font(.headline).foregroundStyle(change.draft == nil ? Theme.urgent : Theme.accent)
+                Spacer()
+                Text(agent.navigationChanges.count > 1 ? "待确认 · 共 \(agent.navigationChanges.count) 项" : "待确认")
+                    .font(.caption).foregroundStyle(Theme.ink2)
             }
-        }
+            if change.onlyChangesPin, let old = change.original {
+                HStack(spacing: 10) {
+                    LinkBadge(link: old, size: 34, prominent: false, allowFetch: false)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(old.title).font(.system(size: 14, weight: .medium)).lineLimit(2)
+                        Text(old.groupName + " · " + old.displayHost).font(.caption).foregroundStyle(Theme.ink2).lineLimit(1)
+                    }
+                    Spacer()
+                    HStack(spacing: 5) {
+                        Text(old.pinned ? "已置顶" : "未置顶").foregroundStyle(Theme.ink2)
+                        Image(systemName: "arrow.right").foregroundStyle(Theme.ink3)
+                        Text(old.pinned ? "取消置顶" : "菜单栏置顶").foregroundStyle(Theme.brand).bold()
+                    }.font(.system(size: 12)).fixedSize()
+                }.help(old.primaryUrl)
+            } else {
+                ScrollView {
+                    if let candidate = change.iconPreview {
+                        NavigationIconComparison(original: change.original, candidate: candidate)
+                    }
+                    Text(verbatim: change.details).font(.system(size: 13)).lineSpacing(3)
+                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: change.iconPreview == nil ? 114 : 208)
+            }
+            HStack {
+                Spacer()
+                Button("取消") { agent.resolve(change, apply: false, model: model) }.buttonStyle(SecondaryButtonStyle())
+                Button(change.draft == nil ? "确认删除" : "确认应用") {
+                    agent.resolve(change, apply: true, model: model)
+                }.buttonStyle(PrimaryButtonStyle(danger: change.draft == nil))
+            }.disabled(agent.running)
+        }.padding(14).background(Theme.sunk, in: RoundedRectangle(cornerRadius: 14)).padding(.horizontal, 14)
     }
 
     private var input: some View {
         @Bindable var agent = model.agent
-        return HStack(alignment: .bottom, spacing: 8) {
-            TextField("问点什么，回车发送", text: $agent.draft, axis: .vertical)
-                .textFieldStyle(.plain).font(.system(size: 14))
-                .lineLimit(1...6)
+        let ready = !pending && !agent.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(alignment: .leading, spacing: 10) {
+            TextField("给助手发消息", text: $agent.draft, axis: .vertical)
+                .textFieldStyle(.plain).font(Theme.body).lineLimit(1...5)
                 .focused($inputFocused)
                 .onSubmit { agent.send(agent.draft, model: model) }
-                .padding(.horizontal, 12).padding(.vertical, 10)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.sunk))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.rule))
-            if agent.running {
+                .padding(.horizontal, 4).padding(.top, 5)
+            if let selected = model.requirement(model.selectedRequirementId) {
+                Label(selected.title, systemImage: "paperclip").lineLimit(1)
+                    .font(.caption).foregroundStyle(Theme.ink2).padding(.leading, 4)
+                    .help("随消息发送当前需求 · " + selected.title)
+            }
+            HStack(spacing: 6) {
+                if let info = agent.modelInfo {
+                    Image(systemName: "cpu")
+                    Text(verbatim: info.name).lineLimit(1).truncationMode(.middle)
+                        .help(info.name)
+                    Text("·  " + info.effort).fixedSize()
+                }
+                Spacer()
+                if !agent.running {
+                    Text(pending ? "请先处理预览" : "↵ 发送").fixedSize()
+                }
                 Button {
-                    agent.stop()
-                    if let store = model.store { agent.persistLast(store) }
-                } label: { Image(systemName: "stop.fill") }
-                    .buttonStyle(IconButtonStyle(size: 38)).help("停止")
+                    if agent.running {
+                        agent.stop()
+                        if let store = model.store { agent.persistLast(store) }
+                    } else { agent.send(agent.draft, model: model) }
+                    inputFocused = true
+                } label: {
+                    Image(systemName: agent.running ? "stop.fill" : "arrow.up")
+                        .font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(agent.running || ready ? Theme.accent : Theme.ink3.opacity(0.48), in: Circle())
+                }.buttonStyle(.plain).disabled(!agent.running && !ready).help(agent.running ? "停止" : "发送")
+            }.font(.system(size: 12)).foregroundStyle(Theme.ink2).padding(.leading, 4)
+        }
+        .padding(10).background(Theme.sheet, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(inputFocused ? Theme.brand.opacity(0.52) : Theme.rule))
+        .shadow(color: Theme.accent.opacity(0.07), radius: 8, y: 3)
+        .padding(14)
+    }
+}
+
+private struct AgentControlStyle: ButtonStyle {
+    var selected = false
+    var filled = false
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let hot = hovering && enabled
+        let pressed = configuration.isPressed
+        return configuration.label
+            .foregroundStyle(selected || hot || filled ? Theme.brand : Theme.ink2)
+            .background {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(pressed ? Theme.brand.opacity(0.18) : selected || hot ? Theme.slateSoft : filled ? Theme.sunk : .clear)
+            }
+            .contentShape(Rectangle())
+            .scaleEffect(pressed && !reduceMotion ? 0.96 : 1)
+            .opacity(enabled ? 1 : 0.42)
+            .onHover { hovering = $0 }
+            .animation(.easeOut(duration: 0.14), value: hot)
+            .animation(.easeOut(duration: 0.1), value: pressed)
+    }
+}
+
+private struct AgentHistory: View {
+    @Environment(AppModel.self) private var model
+    @FocusState private var searching: Bool
+    @State private var query = ""
+    let deleteCurrent: () -> Void
+
+    var body: some View {
+        let agent = model.agent
+        let filter = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let items = agent.conversations.filter { filter.isEmpty || $0.title.localizedCaseInsensitiveContains(filter) }
+        VStack(spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(Theme.ink3)
+                TextField("搜索会话标题", text: $query)
+                    .textFieldStyle(.plain).focused($searching)
+                    .onSubmit { if let item = items.first { select(item) } }
+                if !query.isEmpty {
+                    Button { query = ""; searching = true } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.ink3)
+                    }.buttonStyle(.plain).accessibilityLabel("清空搜索")
+                }
+            }.padding(11).background(Theme.sunk, in: RoundedRectangle(cornerRadius: 11))
+                .padding(.horizontal, 16).padding(.top, 16)
+            if items.isEmpty {
+                Text(filter.isEmpty ? "还没有历史会话" : "没有匹配的会话")
+                    .foregroundStyle(Theme.ink2).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                Button { agent.send(agent.draft, model: model) } label: { Image(systemName: "arrow.up") }
-                    .buttonStyle(IconButtonStyle(size: 38))
-                    .disabled(agent.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .help("发送")
+                ScrollView {
+                    LazyVStack(spacing: 3) {
+                        ForEach(items) { item in
+                            let current = item.id == agent.conversationId
+                            Button { select(item) } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: current ? "checkmark.circle.fill" : "bubble.left")
+                                        .foregroundStyle(current ? Theme.brand : Theme.ink3).frame(width: 17)
+                                    Text(verbatim: item.title).font(Theme.body).lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                        .foregroundStyle(current ? Theme.brand : Theme.ink)
+                                    Spacer(minLength: 0)
+                                    Text(current ? "当前" : dateLabel(item.updatedAt))
+                                        .font(.caption.monospacedDigit()).fixedSize()
+                                        .foregroundStyle(current ? Theme.brand : Theme.ink2)
+                                }.padding(.horizontal, 11).padding(.vertical, 12)
+                            }.buttonStyle(AgentControlStyle(selected: current)).help(item.title)
+                        }
+                    }.padding(.horizontal, 12)
+                }.id(filter)
+            }
+            if agent.conversationId != nil {
+                Divider()
+                Button(action: deleteCurrent) {
+                    Label("删除当前会话", systemImage: "trash").font(.system(size: 12))
+                        .foregroundStyle(Theme.ink2).padding(8)
+                }.buttonStyle(AgentControlStyle()).padding(.bottom, 8)
+            }
+        }.background(Theme.sheet).onAppear { searching = true }
+    }
+
+    private func dateLabel(_ stamp: String) -> String {
+        if stamp.hasPrefix(Clock.dayKey()) { return String(stamp.dropFirst(11).prefix(5)) }
+        return String(stamp.prefix(10))
+    }
+
+    private func select(_ item: AgentJournal.Conversation) {
+        guard let store = model.store else { return }
+        if model.agent.conversationId != item.id { model.agent.open(item.id, store: store) }
+        model.agent.historyVisible = false
+    }
+}
+
+/// 只在展示层按提问分组，保留发送给模型的完整消息顺序。
+struct AgentTurn: Identifiable {
+    let id: String
+    var question: AgentMessage?
+    var steps: [AgentMessage] = []
+    var answers: [AgentMessage] = []
+    var results: [AgentMessage] = []
+
+    static func group(_ messages: [AgentMessage]) -> [Self] {
+        var turns: [Self] = []
+        for message in messages {
+            if message.role == .user || turns.isEmpty { turns.append(Self(id: message.id)) }
+            let i = turns.count - 1
+            switch message.role {
+            case .user: turns[i].question = message
+            case .tool: turns[i].steps.append(message)
+            case .assistant:
+                guard !message.text.isEmpty else { continue }
+                if message.navigationApplied != nil {
+                    turns[i].results.append(message)
+                } else {
+                    turns[i].answers.append(message)
+                }
             }
         }
-        .padding(14)
+        return turns
+    }
+}
+
+private struct AgentTurnView: View {
+    let turn: AgentTurn
+    @State private var expanded = false
+
+    private func processTitle(failed: Bool, resolved: Bool) -> String {
+        if failed { return "部分步骤失败 · 共 \(turn.steps.count) 步" }
+        if resolved { return "原预览及过程" }
+        if turn.steps.isEmpty { return "思考过程" }
+        return "执行过程 · \(turn.steps.count) 步"
+    }
+
+    var body: some View {
+        let failed = turn.steps.contains(where: \.failed)
+        let planned = turn.steps.contains { $0.toolName == "plan_navigation" && !$0.failed }
+        // 旧对话只有纯文本结果。收起之前的预览，但不把模型文本标成已验证的本地操作。
+        let legacy = planned && turn.results.isEmpty && turn.answers.count > 1 &&
+            turn.answers.last?.text.range(of: "^已(完成|取消)(修改导航|新增网址|删除网址)「.+」$", options: .regularExpression) != nil
+        let resolved = planned && (!turn.results.isEmpty || legacy)
+        VStack(alignment: .leading, spacing: 12) {
+            if let question = turn.question { AgentMessageRow(message: question).padding(.bottom, 4) }
+            let reasons = turn.answers.filter { !$0.reasoning.isEmpty }
+            if !turn.steps.isEmpty || !reasons.isEmpty {
+                Button { expanded.toggle() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: failed ? "exclamationmark.circle" : "list.bullet")
+                        Text(processTitle(failed: failed, resolved: resolved))
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.system(size: 10))
+                    }.font(.system(size: 12)).foregroundStyle(failed ? Theme.urgent : Theme.ink2).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                if expanded {
+                    ForEach(turn.steps) { AgentMessageRow(message: $0) }
+                    ForEach(reasons) { answer in
+                        Text(verbatim: answer.reasoning).font(.system(size: 12.5)).lineSpacing(4)
+                            .foregroundStyle(Theme.ink2).textSelection(.enabled)
+                    }
+                    if resolved {
+                        ForEach(legacy ? Array(turn.answers.dropLast()) : turn.answers) { AgentMessageRow(message: $0) }
+                    }
+                }
+            }
+            if !resolved {
+                ForEach(turn.answers) { AgentMessageRow(message: $0) }
+            } else if legacy, let last = turn.answers.last {
+                AgentMessageRow(message: last)
+            }
+            ForEach(turn.results) { result in
+                Label(result.text, systemImage: result.navigationApplied == true ? "checkmark.circle.fill" : "xmark.circle")
+                    .font(.system(size: 14, weight: .medium)).textSelection(.enabled)
+                    .foregroundStyle(result.navigationApplied == true ? Theme.moss : Theme.ink2)
+                    .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(result.navigationApplied == true ? Theme.mossSoft : Theme.sunk, in: RoundedRectangle(cornerRadius: 12))
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
 struct AgentMessageRow: View {
     let message: AgentMessage
-    @State private var showReasoning = false
+    @Environment(AppModel.self) private var model
+
+    private func copyText() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(message.text, forType: .string)
+    }
 
     var body: some View {
         switch message.role {
         case .user:
             HStack {
                 Spacer(minLength: 40)
-                Text(message.text).font(.system(size: 14)).foregroundStyle(Theme.ink)
+                Text(verbatim: message.text).font(.system(size: 14)).foregroundStyle(Theme.ink)
                     .textSelection(.enabled)
                     .padding(.horizontal, 12).padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.slateSoft))
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.slateSoft))
+                    .contextMenu {
+                        Button("复制") { copyText() }
+                        Button("填入输入框") { model.agent.draft = message.text }
+                    }
             }
         case .tool:
             HStack(spacing: 7) {
                 Image(systemName: message.failed ? "exclamationmark.circle" : (message.sensitive ? "doc.text.magnifyingglass" : "magnifyingglass"))
                     .font(.system(size: 12)).foregroundStyle(message.failed ? Theme.urgent : Theme.ink3)
                 Text((AgentTools.named(message.toolName)?.label ?? message.toolName) + " · " + message.summary)
-                    .font(.system(size: 12.5)).foregroundStyle(message.failed ? Theme.urgent : Theme.ink3).lineLimit(1)
+                    .font(.system(size: 12.5)).foregroundStyle(message.failed ? Theme.urgent : Theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
         case .assistant:
-            VStack(alignment: .leading, spacing: 6) {
-                if !message.reasoning.isEmpty && !message.text.isEmpty {
-                    Button { showReasoning.toggle() } label: {
-                        Label(showReasoning ? "收起思考过程" : "看思考过程", systemImage: showReasoning ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
-                    }
-                    .buttonStyle(.plain)
-                    if showReasoning {
-                        Text(message.reasoning).font(.system(size: 12.5)).foregroundStyle(Theme.ink3).textSelection(.enabled)
-                    }
-                }
-                if !message.text.isEmpty { MarkdownText(text: message.text) }
-            }
+            MarkdownText(text: message.text)
+                .contextMenu { Button("复制回答") { copyText() } }
         }
     }
 }
 
-/// 助手回答的排版：标题、段落、列表、代码块分开排，层次靠字号、间距和缩进区分。
-/// 只认常见的几种 Markdown 写法；提交号这类十六进制串自动换成等宽灰字，和正文拉开。
 struct MarkdownText: View {
     let text: String
-
-    enum Block {
-        case heading(String, level: Int)
-        case paragraph(String)
-        case bullet(String, depth: Int)
-        case numbered(String, String, depth: Int)
-        case quote(String)
-        case code(String)
-        case rule
-    }
-
-    var body: some View {
-        let blocks = Self.parse(text)
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                Self.view(block)
-                    .padding(.top, index == 0 ? 0 : Self.gap(before: block, after: blocks[index - 1]))
-            }
-        }
-        .textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    /// 块之间的距离：标题前空得多，同一组列表项之间空得少。
-    static func gap(before block: Block, after previous: Block) -> CGFloat {
-        switch (previous, block) {
-        case (_, .heading): return 18
-        case (.heading, _): return 8
-        case (.bullet, .bullet), (.numbered, .numbered), (.bullet, .numbered), (.numbered, .bullet): return 6
-        default: return 10
-        }
-    }
-
-    @ViewBuilder
-    static func view(_ block: Block) -> some View {
-        switch block {
-        case .heading(let text, let level):
-            Text(inline(text))
-                .font(.system(size: level <= 2 ? 16 : 15, weight: .semibold))
-                .foregroundStyle(Theme.ink)
-                .fixedSize(horizontal: false, vertical: true)
-        case .paragraph(let text):
-            body(text)
-        case .bullet(let text, let depth):
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Circle().fill(depth == 0 ? Theme.ink3 : Theme.rule).frame(width: 5, height: 5).alignmentGuide(.firstTextBaseline) { $0[.bottom] + 4 }
-                body(text)
-            }
-            .padding(.leading, CGFloat(depth) * 16 + 2)
-        case .numbered(let marker, let text, let depth):
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(marker).font(.system(size: 14, weight: .semibold).monospacedDigit()).foregroundStyle(Theme.ink2)
-                    .frame(minWidth: 18, alignment: .trailing)
-                body(text)
-            }
-            .padding(.leading, CGFloat(depth) * 16)
-        case .quote(let text):
-            HStack(spacing: 10) {
-                Rectangle().fill(Theme.rule).frame(width: 3)
-                body(text, color: Theme.ink2)
-            }
-        case .code(let code):
-            ScrollView(.horizontal) {
-                Text(code).font(.system(size: 13, design: .monospaced)).foregroundStyle(Theme.ink)
-                    .padding(.horizontal, 12).padding(.vertical, 10)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.sunk))
-        case .rule:
-            Rectangle().fill(Theme.rule).frame(height: 1)
-        }
-    }
-
-    static func body(_ text: String, color: Color = Theme.ink) -> some View {
-        Text(inline(text)).font(.system(size: 14)).foregroundStyle(color).lineSpacing(4)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    static func parse(_ text: String) -> [Block] {
-        var blocks: [Block] = []
-        var paragraph: [String] = []
-        var code: [String]? = nil
-        func flush() {
-            if !paragraph.isEmpty { blocks.append(.paragraph(paragraph.joined(separator: "\n"))); paragraph = [] }
-        }
-        for raw in text.components(separatedBy: "\n") {
-            let trimmed = raw.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") {
-                if let lines = code { blocks.append(.code(lines.joined(separator: "\n"))); code = nil }
-                else { flush(); code = [] }
-                continue
-            }
-            if code != nil { code!.append(raw); continue }
-            let indent = raw.prefix { $0 == " " || $0 == "\t" }.count
-            let depth = min(2, indent / 2)
-            if trimmed.isEmpty { flush(); continue }
-            if trimmed == "---" || trimmed == "***" { flush(); blocks.append(.rule); continue }
-            if trimmed.hasPrefix("#") {
-                flush()
-                let level = trimmed.prefix { $0 == "#" }.count
-                blocks.append(.heading(trimmed.drop { $0 == "#" }.trimmingCharacters(in: .whitespaces), level: level))
-                continue
-            }
-            // 整行加粗的短句当小标题
-            if trimmed.hasPrefix("**"), trimmed.hasSuffix("**"), trimmed.count > 4, trimmed.count < 60,
-               !trimmed.dropFirst(2).dropLast(2).contains("**") {
-                flush(); blocks.append(.heading(String(trimmed.dropFirst(2).dropLast(2)), level: 3)); continue
-            }
-            if let marker = ["- ", "* ", "• ", "· "].first(where: { trimmed.hasPrefix($0) }) {
-                flush(); blocks.append(.bullet(String(trimmed.dropFirst(marker.count)), depth: depth)); continue
-            }
-            if let match = trimmed.range(of: "^[0-9]{1,2}[.、)）] ?", options: .regularExpression) {
-                flush()
-                let marker = trimmed[match].trimmingCharacters(in: .whitespaces)
-                let number = marker.filter(\.isNumber)
-                blocks.append(.numbered(number + ".", String(trimmed[match.upperBound...]), depth: depth)); continue
-            }
-            if trimmed.hasPrefix(">") { flush(); blocks.append(.quote(trimmed.dropFirst().trimmingCharacters(in: .whitespaces))); continue }
-            paragraph.append(trimmed)
-        }
-        if let lines = code { blocks.append(.code(lines.joined(separator: "\n"))) }
-        flush()
-        return blocks
-    }
+    var body: some View { ReplyBody(blocks: ReplyBlocks.parse(text)) }
 
     /// 行内格式：粗体、斜体、链接交给系统解析；`代码` 和提交号用等宽灰字。
     static func inline(_ raw: String) -> AttributedString {
@@ -479,4 +722,30 @@ struct AgentGlow: View {
     }
 
     static let amber = Color(hex: 0xE09A2B)
+}
+
+struct NavigationIconComparison: View {
+    let original: QuickLink?
+    let candidate: QuickLink
+
+    var body: some View {
+        HStack(spacing: 18) {
+            if let original {
+                sample(original, label: "当前")
+                Image(systemName: "arrow.right").foregroundStyle(.secondary)
+            }
+            sample(candidate, label: "预览")
+        }
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity)
+        .background(Theme.paper, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func sample(_ link: QuickLink, label: String) -> some View {
+        let style = !link.customIcon.isEmpty ? "自定义" : (!link.icon.isEmpty ? link.colorToken.label : (link.usesWebsiteIcon ? "网站自动" : "业务自动"))
+        return VStack(spacing: 6) {
+            LinkBadge(link: link, size: 46, prominent: true, allowFetch: false)
+            Text(label + " · " + style).font(.caption).foregroundStyle(.secondary)
+        }
+    }
 }
